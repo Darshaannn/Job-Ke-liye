@@ -120,3 +120,28 @@ def claim_next_task(db: Session, lease_seconds: int = 60) -> Task | None:
     task.lease_expires_at = now + timedelta(seconds=lease_seconds)
     db.flush()
     return task
+
+
+def fetch_greenhouse_board(board_token: str, timeout_s: float = 10.0) -> list[dict[str, str]]:
+    """Read-only GET against Greenhouse public Job Board API (no redirects, HTTPS only)."""
+    import httpx
+
+    if not board_token.isalnum() and "-" not in board_token and "_" not in board_token:
+        raise ValueError("Invalid Greenhouse board token")
+    url = f"https://boards-api.greenhouse.io/v1/boards/{board_token}/jobs"
+    with httpx.Client(timeout=timeout_s, follow_redirects=False) as client:
+        resp = client.get(url)
+        resp.raise_for_status()
+        data = resp.json()
+    results: list[dict[str, str]] = []
+    for item in data.get("jobs", []):
+        results.append(
+            {
+                "external_job_id": str(item.get("id", "")),
+                "title": str(item.get("title", "")),
+                "location_text": str((item.get("location") or {}).get("name", "unknown")),
+                "apply_url": str(item.get("absolute_url", "")),
+                "description_text": str(item.get("content", "") or item.get("title", "")),
+            }
+        )
+    return results

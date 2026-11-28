@@ -32,46 +32,111 @@ export interface MatchItem {
   };
 }
 
+export interface ProfileData {
+  owner_id: string;
+  display_name: string;
+  contact: { email: string; phone: string | null; city: string };
+  is_synthetic: boolean;
+  revision: number;
+}
+
+export interface AnalyticsSummary {
+  total_matches: number;
+  eligible_or_review: number;
+  confirmed_applications: number;
+  unconfirmed_attempts: number;
+  dry_run_attempts: number;
+  top_skill_gaps: [string, number][];
+}
+
 let csrfToken = "";
 
-export async function initSession(): Promise<void> {
-  const res = await fetch("/api/v1/auth/session", {
-    method: "POST",
-    credentials: "include",
-  });
-  if (!res.ok) {
-    throw new Error(`Session init failed (${res.status})`);
+async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
+  const headers = new Headers(init?.headers);
+  if (init?.method && init.method !== "GET") {
+    headers.set("X-CSRF-Token", csrfToken);
+    if (!headers.has("Content-Type") && init.body) {
+      headers.set("Content-Type", "application/json");
+    }
   }
-  const data = (await res.json()) as { csrf_token: string };
+  const res = await fetch(url, { ...init, credentials: "include", headers });
+  if (!res.ok) {
+    let detail = `HTTP ${res.status}`;
+    try {
+      const body = (await res.json()) as { detail?: { message?: string } | string };
+      if (typeof body.detail === "string") detail = body.detail;
+      else if (body.detail?.message) detail = body.detail.message;
+    } catch {
+      // ignore non-JSON error body
+    }
+    throw new Error(`${url} failed (${res.status}): ${detail}`);
+  }
+  if (res.status === 204) return undefined as T;
+  return (await res.json()) as T;
+}
+
+export async function initSession(): Promise<void> {
+  const data = await apiFetch<{ csrf_token: string }>("/api/v1/auth/session", {
+    method: "POST",
+  });
   csrfToken = data.csrf_token;
 }
 
-export async function fetchDashboardSummary(): Promise<DashboardSummary> {
-  const res = await fetch("/api/v1/dashboard/summary", { credentials: "include" });
-  if (!res.ok) throw new Error(`Summary failed (${res.status})`);
-  return (await res.json()) as DashboardSummary;
+export function fetchDashboardSummary(): Promise<DashboardSummary> {
+  return apiFetch<DashboardSummary>("/api/v1/dashboard/summary");
 }
 
-export async function fetchMatches(eligibility?: string): Promise<MatchItem[]> {
+export function fetchMatches(eligibility?: string): Promise<MatchItem[]> {
   const qs = eligibility ? `?eligibility=${encodeURIComponent(eligibility)}` : "";
-  const res = await fetch(`/api/v1/matches${qs}`, { credentials: "include" });
-  if (!res.ok) throw new Error(`Matches failed (${res.status})`);
-  return (await res.json()) as MatchItem[];
+  return apiFetch<MatchItem[]>(`/api/v1/matches${qs}`);
 }
 
-export async function toggleControl(
+export function fetchProfile(): Promise<ProfileData> {
+  return apiFetch<ProfileData>("/api/v1/profile");
+}
+
+export function fetchAnalytics(): Promise<AnalyticsSummary> {
+  return apiFetch<AnalyticsSummary>("/api/v1/analytics/summary");
+}
+
+export function importManualJob(payload: {
+  source_name: string;
+  external_job_id: string;
+  company_name: string;
+  title: string;
+  location_text: string;
+  remote_scope: string;
+  stipend_min: number | null;
+  stipend_currency: string | null;
+  stipend_period: string;
+  description_text: string;
+}): Promise<{ id: number; company_name: string; title: string }> {
+  return apiFetch("/api/v1/jobs/import", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function matchJob(jobId: number): Promise<MatchItem> {
+  return apiFetch<MatchItem>(`/api/v1/jobs/${jobId}/match`, { method: "POST" });
+}
+
+export function toggleControl(
   endpoint: "discovery" | "kill-switch",
   enabled: boolean
 ): Promise<ControlsState> {
-  const res = await fetch(`/api/v1/controls/${endpoint}`, {
+  return apiFetch<ControlsState>(`/api/v1/controls/${endpoint}`, {
     method: "POST",
-    credentials: "include",
-    headers: {
-      "Content-Type": "application/json",
-      "X-CSRF-Token": csrfToken,
-    },
     body: JSON.stringify({ enabled }),
   });
-  if (!res.ok) throw new Error(`Control update failed (${res.status})`);
-  return (await res.json()) as ControlsState;
+}
+
+export function fetchOnboardingStatus(): Promise<{ completed: boolean }> {
+  return apiFetch<{ completed: boolean }>("/api/v1/onboarding/status");
+}
+
+export function completeOnboarding(): Promise<{ completed: boolean }> {
+  return apiFetch<{ completed: boolean }>("/api/v1/onboarding/complete", {
+    method: "POST",
+  });
 }

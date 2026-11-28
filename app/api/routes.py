@@ -1,6 +1,6 @@
 import json
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
@@ -51,6 +51,7 @@ from app.services import (
     outreach_service,
     preparation_service,
     profile_service,
+    resume_parser,
 )
 
 health_router = APIRouter(tags=["health"])
@@ -516,3 +517,172 @@ def import_job(
     db: Session = Depends(get_db),
 ) -> discovery_service.JobOut:
     return discovery_service.import_manual_job(db, payload)
+
+
+@api_router.post("/discovery/scan")
+def run_discovery_scan(
+    payload: dict[str, str],
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    controls = profile_service.get_controls(db)
+    if not controls.discovery_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"code": "DISCOVERY_PAUSED", "message": "Discovery is currently paused."},
+        )
+    source = payload.get("source", "greenhouse")
+    board = payload.get("board_token", "")
+    if source != "greenhouse" or not board:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"code": "INVALID_SOURCE", "message": "Provide source='greenhouse' and board_token."},
+        )
+    items = discovery_service.fetch_greenhouse_board(board)
+    imported = 0
+    for item in items:
+        discovery_service.import_manual_job(
+            db,
+            discovery_service.ManualJobImport(
+                source_name="greenhouse",
+                external_job_id=item["external_job_id"],
+                company_name=board,
+                title=item["title"],
+                location_text=item["location_text"],
+                description_text=item["description_text"],
+                apply_url=item["apply_url"],
+            ),
+        )
+        imported += 1
+    db.add(PersistedEvent(event_type="DISCOVERY_SCAN", summary=f"Scanned {board}: {imported} jobs"))
+    db.flush()
+    return {"source": source, "board": board, "imported": imported}
+
+
+@api_router.get("/onboarding/status")
+def get_onboarding_status(
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    controls = profile_service.get_controls(db)
+    from sqlalchemy import select
+    from app.models.foundation import SystemSetting
+
+    row = db.scalar(select(SystemSetting).where(SystemSetting.key == "onboarding_completed"))
+    completed = bool(row.value_bool) if row is not None else False
+    return {
+        "completed": completed,
+        "dry_run": controls.dry_run,
+        "outbound_kill_switch": controls.outbound_kill_switch,
+    }
+
+
+@api_router.post("/onboarding/complete")
+def complete_onboarding(
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+    enc: EncryptionService = Depends(get_encryption_service),
+) -> dict[str, bool]:
+    # Validate profile & preferences exist before marking complete
+    profile_service.read_profile(db, enc)
+    profile_service.read_preferences(db, enc)
+    profile_service.set_control(db, "onboarding_completed", True)
+    return {"completed": True}
+
+
+@api_router.post("/resume/parse", response_model=resume_parser.ParsedResumeOut)
+async def parse_resume(
+    file: UploadFile = File(...),
+    _session: str = Depends(require_session),
+) -> resume_parser.ParsedResumeOut:
+    content = await file.read()
+    try:
+        return resume_parser.parse_resume_bytes(file.filename or "resume.pdf", content)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"code": "INVALID_RESUME", "message": str(exc)},
+        ) from exc
+
+
+@api_router.get("/answer-bank")
+def list_answer_bank(
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> list[dict[str, object]]:
+    from app.models.preparation import AnswerBankEntry
+
+    rows = db.scalars(select(AnswerBankEntry).where(AnswerBankEntry.owner_id == "local_user")).all()
+    return [
+        {
+            "id": r.id,
+            "category": r.category,
+            "question_pattern": r.question_pattern,
+            "answer_text": r.answer_text,
+            "status": r.status,
+            "version": r.version,
+        }
+        for r in rows
+    ]
+
+
+@api_router.post("/answer-bank", status_code=status.HTTP_201_CREATED)
+def create_answer_bank_entry(
+    payload: dict[str, str],
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    from app.models.preparation import AnswerBankEntry
+
+    entry = AnswerBankEntry(
+        owner_id="local_user",
+        category=payload.get("category", "general"),
+        question_pattern=payload["question_pattern"],
+        answer_text=payload["answer_text"],
+        status="verified",
+        reusable=True,
+    )
+    db.add(entry)
+    db.flush()
+    return {
+        "id": entry.id,
+        "category": entry.category,
+        "question_pattern": entry.question_pattern,
+        "answer_text": entry.answer_text,
+        "status": entry.status,
+    }
+
+
+@api_router.get("/ai/status")
+def get_ai_status(
+    _session: str = Depends(require_session),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, object]:
+    """Return AI provider availability without ever exposing GROQ_API_KEY."""
+    return {
+        "default_provider": "deterministic_template_v1",
+        "groq_configured": bool(settings.groq_api_key),
+        "groq_models": ["openai/gpt-oss-120b", "openai/gpt-oss-20b"],
+        "ollama_endpoint": "http://127.0.0.1:11434",
+    }
+
+
+@api_router.post("/ai/test-groq")
+def test_groq_connection(
+    _session: str = Depends(require_session),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, object]:
+    """Test Groq connectivity without ever returning or logging the API key."""
+    if not settings.groq_api_key:
+        return {"connected": False, "detail": "GROQ_API_KEY not configured in backend .env"}
+    import httpx
+
+    try:
+        with httpx.Client(timeout=5.0, follow_redirects=False) as client:
+            resp = client.get(
+                "https://api.groq.com/openai/v1/models",
+                headers={"Authorization": f"Bearer {settings.groq_api_key}"},
+            )
+            return {"connected": resp.status_code == 200, "status_code": resp.status_code}
+    except Exception:
+        return {"connected": False, "detail": "Groq connection failed"}

@@ -1,5 +1,7 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.routes import api_router, health_router
 from app.core.config import get_settings
@@ -27,6 +29,19 @@ def create_app() -> FastAPI:
 
     application.include_router(health_router)
     application.include_router(api_router)
+
+    @application.exception_handler(SQLAlchemyError)
+    async def sqlalchemy_error_handler(_request: Request, _exc: SQLAlchemyError) -> JSONResponse:
+        return JSONResponse(
+            status_code=503,
+            content={
+                "detail": {
+                    "code": "DATABASE_UNAVAILABLE",
+                    "message": "Database is not connected or migrations not applied. Check .env and run alembic upgrade head.",
+                }
+            },
+        )
+
     return application
 
 
