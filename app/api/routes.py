@@ -524,6 +524,7 @@ def run_discovery_scan(
     payload: dict[str, str],
     _session: str = Depends(require_session),
     db: Session = Depends(get_db),
+    enc: EncryptionService = Depends(get_encryption_service),
 ) -> dict[str, object]:
     controls = profile_service.get_controls(db)
     if not controls.discovery_enabled:
@@ -531,20 +532,27 @@ def run_discovery_scan(
             status_code=status.HTTP_403_FORBIDDEN,
             detail={"code": "DISCOVERY_PAUSED", "message": "Discovery is currently paused."},
         )
-    source = payload.get("source", "greenhouse")
-    board = payload.get("board_token", "")
-    if source != "greenhouse" or not board:
+    source = payload.get("source", "greenhouse").lower()
+    board = payload.get("board_token", "").strip()
+    if source not in {"greenhouse", "lever", "ashby"} or not board:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail={"code": "INVALID_SOURCE", "message": "Provide source='greenhouse' and board_token."},
+            detail={"code": "INVALID_SOURCE", "message": "Provide source (greenhouse/lever/ashby) and board_token."},
         )
-    items = discovery_service.fetch_greenhouse_board(board)
+    if source == "greenhouse":
+        items = discovery_service.fetch_greenhouse_board(board)
+    elif source == "lever":
+        items = discovery_service.fetch_lever_board(board)
+    else:
+        items = discovery_service.fetch_ashby_board(board)
+
     imported = 0
+    matched = 0
     for item in items:
-        discovery_service.import_manual_job(
+        job_out = discovery_service.import_manual_job(
             db,
             discovery_service.ManualJobImport(
-                source_name="greenhouse",
+                source_name=source,
                 external_job_id=item["external_job_id"],
                 company_name=board,
                 title=item["title"],
@@ -554,9 +562,38 @@ def run_discovery_scan(
             ),
         )
         imported += 1
-    db.add(PersistedEvent(event_type="DISCOVERY_SCAN", summary=f"Scanned {board}: {imported} jobs"))
+        job_row = db.get(Job, job_out.id)
+        if job_row is not None:
+            matching_service.score_job_for_profile(db, enc, job_row)
+            matched += 1
+    db.add(PersistedEvent(event_type="DISCOVERY_SCAN", summary=f"Scanned {source}/{board}: {imported} jobs, {matched} matched"))
     db.flush()
-    return {"source": source, "board": board, "imported": imported}
+    return {"source": source, "board": board, "imported": imported, "matched": matched}
+
+
+@api_router.post("/matches/{match_id}/decision")
+def decide_match(
+    match_id: int,
+    payload: dict[str, str],
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    decision = payload.get("decision", "").lower()
+    if decision not in {"approved", "rejected"}:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"code": "INVALID_DECISION", "message": "Decision must be 'approved' or 'rejected'."},
+        )
+    row = db.get(Match, match_id)
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "NOT_FOUND", "message": "Match not found"},
+        )
+    profile_service.record_audit(db, "MATCH_DECISION", f"Match id={match_id} marked {decision}")
+    db.add(PersistedEvent(event_type="MATCH_DECISION", summary=f"Match #{match_id}: {decision}"))
+    db.flush()
+    return {"match_id": match_id, "decision": decision}
 
 
 @api_router.get("/onboarding/status")

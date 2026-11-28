@@ -31,13 +31,26 @@ def create_app() -> FastAPI:
     application.include_router(api_router)
 
     @application.exception_handler(SQLAlchemyError)
-    async def sqlalchemy_error_handler(_request: Request, _exc: SQLAlchemyError) -> JSONResponse:
+    async def sqlalchemy_error_handler(_request: Request, exc: SQLAlchemyError) -> JSONResponse:
+        import logging
+
+        msg = str(exc).lower()
+        if "password authentication failed" in msg:
+            category = "DATABASE_AUTH_FAILED"
+        elif "connection" in msg and "failed" in msg:
+            category = "DATABASE_CONNECTION_FAILED"
+        elif "does not exist" in msg or "undefined" in msg:
+            category = "MISSING_TABLE_OR_COLUMN"
+        else:
+            category = "DATABASE_QUERY_ERROR"
+
+        logging.getLogger("careerpilot.db").error("Database error category=%s", category)
         return JSONResponse(
             status_code=503,
             content={
                 "detail": {
-                    "code": "DATABASE_UNAVAILABLE",
-                    "message": "Database is not connected or migrations not applied. Check .env and run alembic upgrade head.",
+                    "code": category,
+                    "message": f"Database error ({category}). Check .env and run alembic upgrade head.",
                 }
             },
         )

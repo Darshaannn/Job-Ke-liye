@@ -140,3 +140,23 @@ export function completeOnboarding(): Promise<{ completed: boolean }> {
     method: "POST",
   });
 }
+
+export function scanAtsBoard(
+  source: "greenhouse" | "lever" | "ashby",
+  board_token: string
+): Promise<{ source: string; board: string; imported: number; matched: number }> {
+  return apiFetch("/api/v1/discovery/scan", {
+    method: "POST",
+    body: JSON.stringify({ source, board_token }),
+  });
+}
+
+export function decideMatch(
+  matchId: number,
+  decision: "approved" | "rejected"
+): Promise<{ match_id: number; decision: string }> {
+  return apiFetch(`/api/v1/matches/${matchId}/decision`, {
+    method: "POST",
+    body: JSON.stringify({ decision }),
+  });
+}
