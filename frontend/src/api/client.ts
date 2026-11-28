@@ -144,7 +144,18 @@ export function completeOnboarding(): Promise<{ completed: boolean }> {
 export function scanAtsBoard(
   source: "greenhouse" | "lever" | "ashby",
   board_token: string
-): Promise<{ source: string; board: string; imported: number; matched: number }> {
+): Promise<{
+  source: string;
+  board: string;
+  total_retrieved: number;
+  imported: number;
+  duplicates_skipped: number;
+  internships_identified: number;
+  matched: number;
+  eligible: number;
+  review: number;
+  excluded: number;
+}> {
   return apiFetch("/api/v1/discovery/scan", {
     method: "POST",
     body: JSON.stringify({ source, board_token }),
@@ -159,4 +170,64 @@ export function decideMatch(
     method: "POST",
     body: JSON.stringify({ decision }),
   });
+}
+
+export async function parseResumeFile(file: File): Promise<{
+  filename: string;
+  email: string | null;
+  phone: string | null;
+  github_url: string | null;
+  linkedin_url: string | null;
+  skills: string[];
+  warnings: string[];
+}> {
+  const form = new FormData();
+  form.append("file", file);
+  const res = await fetch("/api/v1/resume/parse", {
+    method: "POST",
+    credentials: "include",
+    headers: { "X-CSRF-Token": csrfToken },
+    body: form,
+  });
+  if (!res.ok) throw new Error(`Resume parse failed (${res.status})`);
+  return res.json();
+}
+
+export function updateProfile(payload: {
+  display_name: string;
+  contact: { email: string; phone: string | null; city: string };
+  is_synthetic: boolean;
+}): Promise<ProfileData> {
+  return apiFetch<ProfileData>("/api/v1/profile", {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export interface FactItem {
+  id: number;
+  category: string;
+  fact_key: string;
+  value: string;
+  source: string;
+  status: string;
+}
+
+export function fetchFacts(): Promise<FactItem[]> {
+  return apiFetch<FactItem[]>("/api/v1/facts");
+}
+
+export function createFact(payload: {
+  category: string;
+  fact_key: string;
+  value: string;
+}): Promise<FactItem> {
+  return apiFetch<FactItem>("/api/v1/facts", {
+    method: "POST",
+    body: JSON.stringify({ ...payload, source: "user", status: "verified" }),
+  });
+}
+
+export function deleteFact(factId: number): Promise<void> {
+  return apiFetch<void>(`/api/v1/facts/${factId}`, { method: "DELETE" });
 }

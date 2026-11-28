@@ -21,17 +21,25 @@ import OnboardingWizard from "./OnboardingWizard";
 import {
   AnalyticsSummary,
   DashboardSummary,
+  FactItem,
   MatchItem,
   ProfileData,
+  createFact,
+  decideMatch,
+  deleteFact,
   fetchAnalytics,
   fetchDashboardSummary,
+  fetchFacts,
   fetchMatches,
   fetchOnboardingStatus,
   fetchProfile,
   importManualJob,
   initSession,
   matchJob,
+  parseResumeFile,
+  scanAtsBoard,
   toggleControl,
+  updateProfile,
 } from "./api/client";
 
 type NavTab =
@@ -67,16 +75,33 @@ export default function App() {
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
   const [matches, setMatches] = useState<MatchItem[]>([]);
   const [profile, setProfile] = useState<ProfileData | null>(null);
+  const [facts, setFacts] = useState<FactItem[]>([]);
   const [analytics, setAnalytics] = useState<AnalyticsSummary | null>(null);
-  const [filter, setFilter] = useState<string>("");
+  const [filter, setFilter] = useState<string>("eligible");
   const [events, setEvents] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
+
+  // Editable profile & fact state
+  const [profName, setProfName] = useState("");
+  const [profEmail, setProfEmail] = useState("");
+  const [profPhone, setProfPhone] = useState("");
+  const [profCity, setProfCity] = useState("Mumbai");
+  const [profMsg, setProfMsg] = useState<string | null>(null);
+  const [factCat, setFactCat] = useState("skill");
+  const [factKey, setFactKey] = useState("");
+  const [factVal, setFactVal] = useState("");
 
   const [company, setCompany] = useState("");
   const [title, setTitle] = useState("");
   const [desc, setDesc] = useState("");
   const [importMsg, setImportMsg] = useState<string | null>(null);
+
+  // Automatic ATS Discovery state
+  const [atsSource, setAtsSource] = useState<"greenhouse" | "lever" | "ashby">("greenhouse");
+  const [atsBoard, setAtsBoard] = useState("vercel");
+  const [scanning, setScanning] = useState(false);
+  const [scanResult, setScanResult] = useState<string | null>(null);
 
   async function loadAll(currentFilter = filter) {
     setLoading(true);
@@ -84,15 +109,21 @@ export default function App() {
     try {
       const ob = await fetchOnboardingStatus();
       setOnboardingDone(ob.completed);
-      const [s, m, p, a] = await Promise.all([
+      const [s, m, p, f, a] = await Promise.all([
         fetchDashboardSummary(),
         fetchMatches(currentFilter || undefined),
         fetchProfile(),
+        fetchFacts(),
         fetchAnalytics(),
       ]);
       setSummary(s);
       setMatches(m);
       setProfile(p);
+      setFacts(f);
+      setProfName(p.display_name);
+      setProfEmail(p.contact.email);
+      setProfPhone(p.contact.phone || "");
+      setProfCity(p.contact.city);
       setAnalytics(a);
     } catch (err) {
       setError(
@@ -130,6 +161,25 @@ export default function App() {
       setSummary((prev) => (prev ? { ...prev, controls: updated } : prev));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to update control");
+    }
+  }
+
+  async function handleStartDiscovery(e: React.FormEvent) {
+    e.preventDefault();
+    setScanning(true);
+    setScanResult(null);
+    setError(null);
+    try {
+      await toggleControl("discovery", true);
+      const res = await scanAtsBoard(atsSource, atsBoard.trim());
+      setScanResult(
+        `Scanned ${res.source}/${res.board}: ${res.total_retrieved} retrieved, ${res.imported} new, ${res.duplicates_skipped} duplicates skipped, ${res.internships_identified} internships, ${res.matched} matched (${res.eligible} eligible, ${res.review} review, ${res.excluded} excluded).`
+      );
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Discovery scan failed");
+    } finally {
+      setScanning(false);
     }
   }
 
@@ -392,43 +442,120 @@ export default function App() {
           )}
 
           {!loading && tab === "discovery" && (
-            <div style={cardStyle}>
-              <h2 style={{ marginTop: 0, fontSize: 16 }}>Manual Job Import & Scoring</h2>
-              <form onSubmit={(e) => void handleImport(e)} style={{ display: "flex", flexDirection: "column", gap: 10, maxWidth: 460 }}>
-                <input
-                  placeholder="Company Name"
-                  value={company}
-                  onChange={(e) => setCompany(e.target.value)}
-                  required
-                  style={{ padding: 8, background: C.bg, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6 }}
-                />
-                <input
-                  placeholder="Job Title"
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  required
-                  style={{ padding: 8, background: C.bg, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6 }}
-                />
-                <textarea
-                  placeholder="Job Description"
-                  value={desc}
-                  onChange={(e) => setDesc(e.target.value)}
-                  rows={4}
-                  required
-                  style={{ padding: 8, background: C.bg, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6 }}
-                />
-                <button
-                  type="submit"
-                  style={{ padding: "8px 14px", background: C.indigo, color: "#fff", border: "none", borderRadius: 6, cursor: "pointer", fontWeight: 600 }}
+            <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+              <div style={cardStyle}>
+                <h2 style={{ marginTop: 0, fontSize: 16 }}>Automatic ATS Discovery</h2>
+                <form
+                  onSubmit={(e) => void handleStartDiscovery(e)}
+                  style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center" }}
                 >
-                  Import & Score Job
-                </button>
-              </form>
-              {importMsg && (
-                <p style={{ color: C.green, fontSize: 13, display: "flex", alignItems: "center", gap: 6 }}>
-                  <CheckCircle2 size={14} /> {importMsg}
-                </p>
-              )}
+                  <select
+                    value={atsSource}
+                    onChange={(e) =>
+                      setAtsSource(e.target.value as "greenhouse" | "lever" | "ashby")
+                    }
+                    style={{
+                      padding: 8,
+                      background: C.bg,
+                      color: C.text,
+                      border: `1px solid ${C.border}`,
+                      borderRadius: 6,
+                    }}
+                  >
+                    <option value="greenhouse">Greenhouse</option>
+                    <option value="lever">Lever</option>
+                    <option value="ashby">Ashby</option>
+                  </select>
+                  <input
+                    placeholder="Verified Board Token (e.g. vercel)"
+                    value={atsBoard}
+                    onChange={(e) => setAtsBoard(e.target.value)}
+                    required
+                    style={{
+                      padding: 8,
+                      minWidth: 240,
+                      background: C.bg,
+                      color: C.text,
+                      border: `1px solid ${C.border}`,
+                      borderRadius: 6,
+                    }}
+                  />
+                  <button
+                    type="submit"
+                    disabled={scanning}
+                    style={{
+                      padding: "8px 16px",
+                      background: C.indigo,
+                      color: "#fff",
+                      border: "none",
+                      borderRadius: 6,
+                      cursor: "pointer",
+                      fontWeight: 600,
+                    }}
+                  >
+                    {scanning ? "Scanning..." : "Start Discovery"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleToggle("discovery", false)}
+                    style={{
+                      padding: "8px 14px",
+                      background: "transparent",
+                      color: C.muted,
+                      border: `1px solid ${C.border}`,
+                      borderRadius: 6,
+                      cursor: "pointer",
+                    }}
+                  >
+                    Stop Discovery
+                  </button>
+                </form>
+                {scanResult && (
+                  <p style={{ color: C.green, fontSize: 13, marginTop: 10 }}>{scanResult}</p>
+                )}
+              </div>
+
+              <div style={cardStyle}>
+                <h3 style={{ marginTop: 0, fontSize: 14 }}>Manual Job Import & Scoring (Secondary)</h3>
+                <form
+                  onSubmit={(e) => void handleImport(e)}
+                  style={{ display: "flex", flexDirection: "column", gap: 10, maxWidth: 460 }}
+                >
+                  <input
+                    placeholder="Company Name"
+                    value={company}
+                    onChange={(e) => setCompany(e.target.value)}
+                    required
+                    style={{ padding: 8, background: C.bg, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6 }}
+                  />
+                  <input
+                    placeholder="Job Title"
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                    required
+                    style={{ padding: 8, background: C.bg, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6 }}
+                  />
+                  <textarea
+                    placeholder="Job Description"
+                    value={desc}
+                    onChange={(e) => setDesc(e.target.value)}
+                    rows={3}
+                    required
+                    style={{ padding: 8, background: C.bg, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6 }}
+                  />
+                  <button
+                    type="submit"
+                    style={{ padding: "8px 14px", background: C.surface, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6, cursor: "pointer", fontWeight: 600 }}
+                  >
+                    Import & Score Job
+                  </button>
+                </form>
+                {importMsg && (
+                  <p style={{ color: C.green, fontSize: 13, display: "flex", alignItems: "center", gap: 6 }}>
+                    <CheckCircle2 size={14} /> {importMsg}
+                  </p>
+                )}
+              </div>
             </div>
           )}
 
@@ -444,26 +571,42 @@ export default function App() {
                   }}
                   style={{ padding: 6, background: C.surface, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6 }}
                 >
-                  <option value="">All</option>
-                  <option value="eligible">Eligible</option>
-                  <option value="review">Review</option>
+                  <option value="eligible">Recommended (Eligible)</option>
+                  <option value="review">Needs Review</option>
                   <option value="excluded">Excluded</option>
+                  <option value="">All Vacancies</option>
                 </select>
               </div>
               {matches.length === 0 ? (
                 <div style={cardStyle}>
-                  <p style={{ color: C.muted, margin: 0 }}>No matched jobs found. Import a job in Live Discovery to score it.</p>
+                  <p style={{ color: C.muted, margin: 0 }}>
+                    No matching internships found for your preferences. Try Needs Review or Live Discovery.
+                  </p>
                 </div>
               ) : (
                 matches.map((m) => (
                   <div key={m.id} style={cardStyle}>
-                    <div style={{ display: "flex", justifyContent: "space-between" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                       <strong>{m.job_title} — {m.company_name}</strong>
                       <span style={{ fontSize: 12, color: C.indigo }}>Score: {m.fit_score} ({m.eligibility_status})</span>
                     </div>
-                    <p style={{ fontSize: 13, color: C.muted, margin: "8px 0 0" }}>
+                    <p style={{ fontSize: 13, color: C.muted, margin: "8px 0" }}>
                       Matched: {m.explanation.matched_skills.join(", ") || "None"} | Gaps: {m.explanation.gaps.join(", ") || "None"}
                     </p>
+                    <div style={{ display: "flex", gap: 8 }}>
+                      <button
+                        onClick={() => void decideMatch(m.id, "approved").then(() => loadAll())}
+                        style={{ padding: "4px 10px", background: C.green, color: "#000", border: "none", borderRadius: 4, cursor: "pointer", fontSize: 12, fontWeight: 600 }}
+                      >
+                        Approve for Prep
+                      </button>
+                      <button
+                        onClick={() => void decideMatch(m.id, "rejected").then(() => loadAll())}
+                        style={{ padding: "4px 10px", background: "transparent", color: C.red, border: `1px solid ${C.red}`, borderRadius: 4, cursor: "pointer", fontSize: 12 }}
+                      >
+                        Reject
+                      </button>
+                    </div>
                   </div>
                 ))
               )}
@@ -471,17 +614,84 @@ export default function App() {
           )}
 
           {!loading && tab === "profile" && (
-            <div style={cardStyle}>
-              <h2 style={{ marginTop: 0, fontSize: 16 }}>Candidate Profile</h2>
-              {!profile ? (
-                <p style={{ color: C.muted }}>Profile unavailable until backend DB is connected.</p>
-              ) : (
-                <div style={{ fontSize: 14, display: "flex", flexDirection: "column", gap: 6 }}>
-                  <div><strong>Name:</strong> {profile.display_name} (Revision {profile.revision})</div>
-                  <div><strong>Mode:</strong> {profile.is_synthetic ? "Synthetic" : "Real"}</div>
-                  <div><strong>City:</strong> {profile.contact.city}</div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+              <div style={cardStyle}>
+                <h2 style={{ marginTop: 0, fontSize: 16 }}>Resume Upload (PDF / DOCX)</h2>
+                <input
+                  type="file"
+                  accept=".pdf,.docx"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) {
+                      void parseResumeFile(f).then((res) => {
+                        if (res.email) setProfEmail(res.email);
+                        if (res.phone) setProfPhone(res.phone);
+                        setProfMsg(`Parsed ${res.filename}: found ${res.skills.length} skills.`);
+                      }).catch((err) => setError(err instanceof Error ? err.message : "Parse failed"));
+                    }
+                  }}
+                />
+              </div>
+
+              <div style={cardStyle}>
+                <h2 style={{ marginTop: 0, fontSize: 16 }}>
+                  Candidate Profile ({profile?.is_synthetic ? "Synthetic Mode" : "Real Profile"} — Rev {profile?.revision ?? 1})
+                </h2>
+                <div style={{ display: "flex", flexDirection: "column", gap: 8, maxWidth: 420 }}>
+                  <input placeholder="Full Name" value={profName} onChange={(e) => setProfName(e.target.value)} style={{ padding: 8, background: C.bg, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6 }} />
+                  <input placeholder="Email" value={profEmail} onChange={(e) => setProfEmail(e.target.value)} style={{ padding: 8, background: C.bg, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6 }} />
+                  <input placeholder="Phone" value={profPhone} onChange={(e) => setProfPhone(e.target.value)} style={{ padding: 8, background: C.bg, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6 }} />
+                  <input placeholder="City" value={profCity} onChange={(e) => setProfCity(e.target.value)} style={{ padding: 8, background: C.bg, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6 }} />
+                  <button
+                    onClick={() =>
+                      void updateProfile({
+                        display_name: profName,
+                        contact: { email: profEmail, phone: profPhone || null, city: profCity },
+                        is_synthetic: false,
+                      }).then(() => {
+                        setProfMsg("Saved real candidate profile.");
+                        return loadAll();
+                      })
+                    }
+                    style={{ padding: "8px 14px", background: C.indigo, color: "#fff", border: "none", borderRadius: 6, cursor: "pointer", fontWeight: 600 }}
+                  >
+                    Save My Candidate Profile
+                  </button>
+                  {profMsg && <p style={{ color: C.green, fontSize: 13 }}>{profMsg}</p>}
                 </div>
-              )}
+              </div>
+
+              <div style={cardStyle}>
+                <h3 style={{ marginTop: 0, fontSize: 14 }}>Verified Facts (Skills, Education, Projects)</h3>
+                <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
+                  <select value={factCat} onChange={(e) => setFactCat(e.target.value)} style={{ padding: 6, background: C.bg, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6 }}>
+                    <option value="skill">Skill</option>
+                    <option value="education">Education</option>
+                    <option value="project">Project</option>
+                    <option value="experience">Experience</option>
+                  </select>
+                  <input placeholder="Key (e.g. python)" value={factKey} onChange={(e) => setFactKey(e.target.value)} style={{ padding: 6, background: C.bg, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6 }} />
+                  <input placeholder="Value" value={factVal} onChange={(e) => setFactVal(e.target.value)} style={{ padding: 6, flex: 1, background: C.bg, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6 }} />
+                  <button
+                    onClick={() =>
+                      void createFact({ category: factCat, fact_key: factKey, value: factVal }).then(() => {
+                        setFactKey("");
+                        setFactVal("");
+                        return loadAll();
+                      })
+                    }
+                    style={{ padding: "6px 12px", background: C.indigo, color: "#fff", border: "none", borderRadius: 6, cursor: "pointer" }}
+                  >
+                    Add Fact
+                  </button>
+                </div>
+                {facts.map((f) => (
+                  <div key={f.id} style={{ display: "flex", justifyContent: "space-between", padding: "6px 0", borderBottom: `1px solid ${C.border}`, fontSize: 13 }}>
+                    <span><strong>[{f.category}]</strong> {f.fact_key}: {f.value}</span>
+                    <button onClick={() => void deleteFact(f.id).then(() => loadAll())} style={{ background: "transparent", color: C.red, border: "none", cursor: "pointer" }}>Delete</button>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
 

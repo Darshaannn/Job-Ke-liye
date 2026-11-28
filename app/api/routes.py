@@ -547,28 +547,78 @@ def run_discovery_scan(
         items = discovery_service.fetch_ashby_board(board)
 
     imported = 0
+    duplicates_skipped = 0
+    internships_identified = 0
     matched = 0
+    eligible = 0
+    review = 0
+    excluded = 0
+
     for item in items:
-        job_out = discovery_service.import_manual_job(
-            db,
-            discovery_service.ManualJobImport(
-                source_name=source,
-                external_job_id=item["external_job_id"],
-                company_name=board,
-                title=item["title"],
-                location_text=item["location_text"],
-                description_text=item["description_text"],
-                apply_url=item["apply_url"],
-            ),
+        title_lower = item["title"].lower()
+        emp_type = "internship" if "intern" in title_lower else "full_time"
+        if emp_type == "internship":
+            internships_identified += 1
+
+        existing_job = db.scalar(
+            select(Job).where(
+                Job.company_name == board,
+                Job.title == item["title"],
+                Job.location_text == item["location_text"],
+            )
         )
-        imported += 1
-        job_row = db.get(Job, job_out.id)
+        if existing_job is not None:
+            existing_job.employment_type = emp_type
+            existing_job.location_text = item["location_text"]
+            existing_job.description_text = item["description_text"]
+            duplicates_skipped += 1
+            job_row = existing_job
+        else:
+            job_out = discovery_service.import_manual_job(
+                db,
+                discovery_service.ManualJobImport(
+                    source_name=source,
+                    external_job_id=item["external_job_id"],
+                    company_name=board,
+                    title=item["title"],
+                    employment_type=emp_type,
+                    location_text=item["location_text"],
+                    description_text=item["description_text"],
+                    apply_url=item["apply_url"],
+                ),
+            )
+            imported += 1
+            job_row = db.get(Job, job_out.id)
+
         if job_row is not None:
-            matching_service.score_job_for_profile(db, enc, job_row)
+            m_out = matching_service.score_job_for_profile(db, enc, job_row)
             matched += 1
-    db.add(PersistedEvent(event_type="DISCOVERY_SCAN", summary=f"Scanned {source}/{board}: {imported} jobs, {matched} matched"))
+            if m_out.eligibility_status.value == "eligible":
+                eligible += 1
+            elif m_out.eligibility_status.value == "review":
+                review += 1
+            else:
+                excluded += 1
+
+    db.add(
+        PersistedEvent(
+            event_type="DISCOVERY_SCAN",
+            summary=f"Scanned {source}/{board}: {len(items)} retrieved, {imported} new, {matched} matched",
+        )
+    )
     db.flush()
-    return {"source": source, "board": board, "imported": imported, "matched": matched}
+    return {
+        "source": source,
+        "board": board,
+        "total_retrieved": len(items),
+        "imported": imported,
+        "duplicates_skipped": duplicates_skipped,
+        "internships_identified": internships_identified,
+        "matched": matched,
+        "eligible": eligible,
+        "review": review,
+        "excluded": excluded,
+    }
 
 
 @api_router.post("/matches/{match_id}/decision")
