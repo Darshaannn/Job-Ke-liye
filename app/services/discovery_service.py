@@ -145,3 +145,49 @@ def fetch_greenhouse_board(board_token: str, timeout_s: float = 10.0) -> list[di
             }
         )
     return results
+
+
+def fetch_lever_board(site: str, timeout_s: float = 10.0) -> list[dict[str, str]]:
+    """Read-only GET against Lever public Postings API (no redirects, HTTPS only)."""
+    import httpx
+
+    if not site.replace("-", "").replace("_", "").isalnum():
+        raise ValueError("Invalid Lever site identifier")
+    url = f"https://api.lever.co/v0/postings/{site}?mode=json"
+    with httpx.Client(timeout=timeout_s, follow_redirects=False) as client:
+        resp = client.get(url)
+        resp.raise_for_status()
+        data = resp.json()
+    return [
+        {
+            "external_job_id": str(item.get("id", "")),
+            "title": str(item.get("text", "")),
+            "location_text": str((item.get("categories") or {}).get("location", "unknown")),
+            "apply_url": str(item.get("hostedUrl", "")),
+            "description_text": str(item.get("descriptionPlain", "") or item.get("text", "")),
+        }
+        for item in (data if isinstance(data, list) else [])
+    ]
+
+
+def fetch_ashby_board(board_name: str, timeout_s: float = 10.0) -> list[dict[str, str]]:
+    """Read-only GET against Ashby public Job Posting API (no redirects, HTTPS only)."""
+    import httpx
+
+    if not board_name.replace("-", "").replace("_", "").isalnum():
+        raise ValueError("Invalid Ashby board name")
+    url = f"https://api.ashbyhq.com/posting-api/job-board/{board_name}"
+    with httpx.Client(timeout=timeout_s, follow_redirects=False) as client:
+        resp = client.get(url)
+        resp.raise_for_status()
+        data = resp.json()
+    return [
+        {
+            "external_job_id": str(item.get("id", "")),
+            "title": str(item.get("title", "")),
+            "location_text": str(item.get("location", "unknown")),
+            "apply_url": str(item.get("jobUrl", "")),
+            "description_text": str(item.get("descriptionPlain", "") or item.get("title", "")),
+        }
+        for item in data.get("jobs", [])
+    ]
