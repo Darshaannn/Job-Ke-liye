@@ -69,6 +69,16 @@ def _auth(client: TestClient) -> dict[str, str]:
 
 def test_manual_handoff_and_synthetic_demo_execution(client: TestClient, db_session: Session):
     headers = _auth(client)
+    # Configure non-synthetic profile so package creation gate passes
+    client.put(
+        "/api/v1/profile",
+        headers=headers,
+        json={
+            "display_name": "Verified Candidate",
+            "contact": {"email": "verified@example.com", "phone": "9876543210", "city": "Mumbai"},
+            "is_synthetic": False,
+        },
+    )
     job = Job(
         canonical_hash="app-job-1",
         company_name="Better",

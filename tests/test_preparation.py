@@ -77,7 +77,7 @@ def test_offline_package_grounding_and_no_pii_leak(client: TestClient, db_sessio
         json={
             "display_name": "Canary Student",
             "contact": {"email": canary_email, "phone": "9876543210", "city": "Mumbai"},
-            "is_synthetic": True,
+            "is_synthetic": False,
         },
     )
 

@@ -65,6 +65,12 @@ def create_action_package(
         raise ValueError("Job not found")
 
     profile = profile_service.get_or_seed_profile(db, enc)
+    if profile.is_synthetic:
+        raise PermissionError(
+            "Application preparation is blocked: candidate profile is currently synthetic or unconfigured. "
+            "Please configure your genuine candidate profile and verified facts first."
+        )
+
     all_facts = profile_service.list_facts(db, enc)
     verified = [(f.id, f.fact_key, f.value) for f in all_facts if f.status == "verified"]
 

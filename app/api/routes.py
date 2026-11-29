@@ -271,14 +271,26 @@ def get_job_match(
 def list_matches(
     eligibility: EligibilityStatus | None = Query(default=None),
     decision: str | None = Query(default=None),
+    include_test: bool = Query(default=False),
     _session: str = Depends(require_session),
     db: Session = Depends(get_db),
 ) -> list[MatchOut]:
+    test_job_subquery = select(JobOccurrence.job_id).where(
+        (JobOccurrence.external_job_id.in_(["e2e-intern-9001", "e2e-synthetic-9001"]))
+        | (JobOccurrence.source_id.in_(select(Source.id).where(Source.name == "test_synthetic")))
+    )
+
+    base_filter = [
+        Match.owner_id == "local_user",
+    ]
+    if not include_test:
+        base_filter.append(Match.job_id.not_in(test_job_subquery))
+
     stmt = (
         select(Match, Job, JobOccurrence.apply_url)
         .join(Job, Match.job_id == Job.id)
         .outerjoin(JobOccurrence, JobOccurrence.job_id == Job.id)
-        .where(Match.owner_id == "local_user")
+        .where(*base_filter)
     )
     if eligibility is not None:
         stmt = stmt.where(Match.eligibility_status == eligibility.value)
@@ -332,19 +344,51 @@ def dashboard_summary(
     from app.models.preparation import ActionPackage
     from app.models.application import ApplicationAttempt
 
+    # Exclude synthetic test provenance from real dashboard matches and statistics
+    test_job_subquery = select(JobOccurrence.job_id).where(
+        (JobOccurrence.external_job_id.in_(["e2e-intern-9001", "e2e-synthetic-9001"]))
+        | (JobOccurrence.source_id.in_(select(Source.id).where(Source.name == "test_synthetic")))
+    )
+
     counts_rows = db.execute(
         select(Match.eligibility_status, func.count(Match.id))
-        .where(Match.owner_id == "local_user")
+        .where(
+            Match.owner_id == "local_user",
+            Match.job_id.not_in(test_job_subquery),
+        )
         .group_by(Match.eligibility_status)
     ).all()
     counts = {status_val: cnt for status_val, cnt in counts_rows}
 
-    # Enhanced operational metrics
-    companies_scanned = db.scalar(select(func.count(Source.id)).where(Source.last_success_at.is_not(None))) or 0
-    internships_count = db.scalar(select(func.count(Job.id)).where(Job.employment_type == "internship")) or 0
-    approved_count = db.scalar(select(func.count(Match.id)).where(Match.candidate_decision == "approved")) or 0
-    packages_count = db.scalar(select(func.count(ActionPackage.id))) or 0
-    submitted_count = db.scalar(select(func.count(ApplicationAttempt.id)).where(ApplicationAttempt.status == "confirmed")) or 0
+    # Enhanced operational metrics excluding test provenance
+    companies_scanned = db.scalar(
+        select(func.count(Source.id)).where(
+            Source.last_success_at.is_not(None),
+            Source.name != "test_synthetic",
+        )
+    ) or 0
+    internships_count = db.scalar(
+        select(func.count(Job.id)).where(
+            Job.employment_type == "internship",
+            Job.id.not_in(test_job_subquery),
+        )
+    ) or 0
+    approved_count = db.scalar(
+        select(func.count(Match.id)).where(
+            Match.candidate_decision == "approved",
+            Match.job_id.not_in(test_job_subquery),
+        )
+    ) or 0
+    packages_count = db.scalar(
+        select(func.count(ActionPackage.id)).where(
+            ActionPackage.job_id.not_in(test_job_subquery)
+        )
+    ) or 0
+    submitted_count = db.scalar(
+        select(func.count(ApplicationAttempt.id)).where(
+            ApplicationAttempt.status == "confirmed"
+        )
+    ) or 0
 
     latest_event_id = db.scalar(select(func.max(PersistedEvent.id))) or 0
     controls = profile_service.get_controls(db)
@@ -405,6 +449,11 @@ def create_package(
         return preparation_service.create_action_package(
             db, enc, payload, cloud_consent=payload.cloud_consent, model=payload.model
         )
+    except PermissionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"code": "PROFILE_SYNTHETIC_BLOCKED", "message": str(exc)},
+        ) from exc
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
