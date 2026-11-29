@@ -282,11 +282,13 @@ def list_matches(
     eligibility: EligibilityStatus | None = Query(default=None),
     decision: str | None = Query(default=None),
     company: str | None = Query(default=None),
+    source_name: str | None = Query(default=None),
     search: str | None = Query(default=None),
     sort_by: str = Query(default="fit_score"),  # fit_score, posted_at, updated_at
     sort_dir: str = Query(default="desc"),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=25, ge=1, le=100),
+    include_closed: bool = Query(default=False),
     include_test: bool = Query(default=False),
     _session: str = Depends(require_session),
     db: Session = Depends(get_db),
@@ -303,10 +305,13 @@ def list_matches(
     ]
     if not include_test:
         base_filter.append(Match.job_id.not_in(test_job_subquery))
+    if not include_closed:
+        base_filter.append(Job.is_closed == False)
 
     # Fast SQL filter counts for Job Inbox tabs
     counts_query = (
         select(Match.eligibility_status, func.count(Match.id))
+        .join(Job, Match.job_id == Job.id)
         .where(*base_filter)
         .group_by(Match.eligibility_status)
     )
@@ -323,12 +328,14 @@ def list_matches(
     if eligibility is not None:
         query_filters.append(Match.eligibility_status == eligibility.value)
     if decision is not None:
-        if decision == "none":
+        if decision == "none" or decision == "undecided":
             query_filters.append(Match.candidate_decision.is_(None))
         else:
             query_filters.append(Match.candidate_decision == decision)
     if company:
         query_filters.append(Job.company_name.ilike(f"%{company.strip()}%"))
+    if source_name:
+        query_filters.append(Source.name.ilike(f"%{source_name.strip()}%"))
     if search:
         search_term = f"%{search.strip()}%"
         query_filters.append(
@@ -339,6 +346,8 @@ def list_matches(
     count_stmt = (
         select(func.count(Match.id))
         .join(Job, Match.job_id == Job.id)
+        .outerjoin(JobOccurrence, JobOccurrence.job_id == Job.id)
+        .outerjoin(Source, JobOccurrence.source_id == Source.id)
         .where(*query_filters)
     )
     total_matching = db.scalar(count_stmt) or 0
@@ -349,6 +358,7 @@ def list_matches(
         select(Match, Job, JobOccurrence.apply_url)
         .join(Job, Match.job_id == Job.id)
         .outerjoin(JobOccurrence, JobOccurrence.job_id == Job.id)
+        .outerjoin(Source, JobOccurrence.source_id == Source.id)
         .where(*query_filters)
     )
 
@@ -1358,6 +1368,31 @@ def cancel_discovery_task(
         db.commit()
 
     return {"task_id": task.id, "status": task.status}
+
+
+@api_router.post("/matches/bulk-decision")
+def bulk_decide_matches(
+    payload: dict,
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Record decisions for multiple matches in bulk (approved or rejected)."""
+    match_ids = payload.get("match_ids", [])
+    decision = payload.get("decision")
+    notes = payload.get("notes")
+
+    if decision not in {"approved", "rejected", None}:
+        raise HTTPException(status_code=400, detail="Invalid decision")
+
+    now = datetime.now(UTC)
+    stmt = (
+        update(Match)
+        .where(Match.id.in_(match_ids), Match.owner_id == "local_user")
+        .values(candidate_decision=decision, decision_notes=notes, decided_at=now)
+    )
+    res = db.execute(stmt)
+    db.commit()
+    return {"updated": res.rowcount, "decision": decision}
 
 
 @api_router.post("/matches/{match_id}/decision")

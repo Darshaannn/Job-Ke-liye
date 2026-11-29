@@ -8,6 +8,49 @@ from app.models.matching import Job
 from app.services import profile_service
 
 
+import hashlib
+import html
+import logging
+import re
+from datetime import UTC, datetime, timedelta
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select, update
+from sqlalchemy.orm import Session
+from app.models.discovery import JobOccurrence, Source, Task
+from app.models.matching import Job
+from app.models.outreach import Company
+from app.services import profile_service
+
+logger = logging.getLogger("careerpilot.discovery")
+
+
+class NormalizedJobRecord(BaseModel):
+    """Unified normalized job record across all sources (Greenhouse, Lever, Ashby, Manual, Alert)."""
+    model_config = ConfigDict(extra="ignore")
+    source_id: int | None = None
+    source_name: str
+    board_identifier: str = ""
+    external_job_id: str
+    company_name: str
+    title: str
+    apply_url: str = ""
+    description_text: str
+    location_text: str = "unknown"
+    remote_scope: str = "unknown"
+    employment_type: str = "internship"
+    department: str | None = None
+    work_arrangement: str | None = "unknown"
+    country_eligibility: str | None = None
+    internship_duration: str | None = None
+    joining_requirements: str | None = None
+    stipend_min: int | None = None
+    stipend_max: int | None = None
+    stipend_currency: str | None = None
+    stipend_period: str = "unknown"
+    posted_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
 class ManualJobImport(BaseModel):
     model_config = ConfigDict(extra="forbid")
     source_name: str = Field(default="manual", max_length=64)
@@ -17,11 +60,18 @@ class ManualJobImport(BaseModel):
     employment_type: str = Field(default="internship", max_length=32)
     location_text: str = Field(default="unknown", max_length=120)
     remote_scope: str = Field(default="unknown", max_length=32)
+    department: str | None = None
+    work_arrangement: str | None = "unknown"
+    country_eligibility: str | None = None
+    internship_duration: str | None = None
+    joining_requirements: str | None = None
     stipend_min: int | None = None
+    stipend_max: int | None = None
     stipend_currency: str | None = None
     stipend_period: str = "unknown"
     description_text: str = Field(min_length=1, max_length=20000)
     apply_url: str = Field(default="", max_length=500)
+    posted_at: datetime | None = None
 
 
 class JobOut(BaseModel):
@@ -41,46 +91,321 @@ def _canonical_hash(company: str, title: str, location: str) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-def import_manual_job(db: Session, payload: ManualJobImport) -> JobOut:
-    source = db.scalar(select(Source).where(Source.name == payload.source_name))
+def classify_employment_type(title: str, raw_employment_type: str = "", description: str = "") -> str:
+    """Rigorous employment classification preventing false positives (e.g. 'Internal Communications Manager')."""
+    title_lower = title.lower()
+    desc_lower = description[:1500].lower() if description else ""
+    raw_type_lower = raw_employment_type.lower().strip()
+
+    intern_pattern = r"\b(intern|internship|interns|trainee|traineeship|fellow|fellowship)\b"
+    senior_pattern = r"\b(manager|lead|director|senior|sr|sr\.|vp|vice president|head|executive|account executive|sales manager|communications manager)\b"
+
+    has_intern_title = bool(re.search(intern_pattern, title_lower))
+    has_senior_title = bool(re.search(senior_pattern, title_lower))
+
+    if has_senior_title and not has_intern_title:
+        return "full_time"
+
+    if has_intern_title:
+        return "internship"
+
+    if raw_type_lower in {"intern", "internship", "trainee", "fellowship"}:
+        return "internship"
+
+    if bool(re.search(r"\b(student intern|summer intern|fall intern|winter intern|spring intern)\b", desc_lower)):
+        return "internship"
+
+    if raw_type_lower in {"full_time", "fulltime", "permanent"}:
+        return "full_time"
+    if raw_type_lower in {"part_time", "parttime"}:
+        return "part_time"
+    if raw_type_lower in {"contract", "contractor"}:
+        return "contract"
+
+    return "unknown"
+
+
+def parse_metadata_from_text(title: str, location: str, description: str) -> dict:
+    """Extract metadata: work arrangement, duration, and country eligibility without guessing."""
+    combined = f"{title} {location} {description[:2000]}".lower()
+
+    # Work arrangement
+    work_arrangement = "unknown"
+    if "remote" in location.lower() or "remote" in title.lower():
+        work_arrangement = "remote"
+    elif "hybrid" in location.lower() or "hybrid" in title.lower() or "hybrid" in combined[:500]:
+        work_arrangement = "hybrid"
+    elif "onsite" in location.lower() or "on-site" in location.lower() or "in-office" in location.lower():
+        work_arrangement = "onsite"
+
+    # Internship duration
+    duration = None
+    m_dur = re.search(r"\b(\d+)\s*(month|months|mo|mos|week|weeks|wk|wks)\b", combined)
+    if m_dur:
+        duration = f"{m_dur.group(1)} {m_dur.group(2)}"
+
+    # Country eligibility
+    country_eligibility = None
+    if re.search(r"\b(india|mumbai|bengaluru|bangalore|hyderabad|pune|gurgaon|delhi|noida)\b", combined):
+        country_eligibility = "India"
+    elif re.search(r"\b(us only|united states only|usa only|u\.s\. only|must reside in the us)\b", combined):
+        country_eligibility = "US Only"
+    elif re.search(r"\b(worldwide|anywhere|global|all countries)\b", combined):
+        country_eligibility = "Worldwide"
+
+    return {
+        "work_arrangement": work_arrangement,
+        "internship_duration": duration,
+        "country_eligibility": country_eligibility,
+    }
+
+
+def ingest_job_record(
+    db: Session,
+    record: NormalizedJobRecord,
+    ctx=None,
+    enc=None,
+) -> tuple[Job, bool, bool]:
+    """
+    Unified Ingestion Pipeline.
+    Returns: (job_instance, is_new, is_updated)
+    Uses provider + board_identifier + external_job_id as the primary occurrence identifier.
+    """
+    from app.services import matching_service
+
+    # 1. Ensure Source exists if source_id not provided
+    source = None
+    if record.source_id:
+        source = db.get(Source, record.source_id)
     if source is None:
-        source = Source(name=payload.source_name, board_identifier="", enabled=True)
-        db.add(source)
-        db.flush()
+        source = db.scalar(select(Source).where(Source.name == record.source_name))
+        if source is None:
+            source = Source(
+                name=record.source_name,
+                board_identifier=record.board_identifier,
+                company_name=record.company_name,
+                enabled=True,
+            )
+            db.add(source)
+            db.flush()
 
-    c_hash = _canonical_hash(payload.company_name, payload.title, payload.location_text)
-    job = db.scalar(select(Job).where(Job.canonical_hash == c_hash))
-    if job is None:
-        job = Job(
-            canonical_hash=c_hash,
-            company_name=payload.company_name,
-            title=payload.title,
-            employment_type=payload.employment_type,
-            location_text=payload.location_text,
-            remote_scope=payload.remote_scope,
-            stipend_min=payload.stipend_min,
-            stipend_currency=payload.stipend_currency,
-            stipend_period=payload.stipend_period,
-            description_text=payload.description_text,
+    # 2. Ensure Company record exists
+    comp_name = record.company_name.strip()
+    company = db.scalar(select(Company).where(Company.name == comp_name))
+    if company is None:
+        official_domain = f"{record.board_identifier.lower()}.com" if record.board_identifier else ""
+        db.add(
+            Company(
+                name=comp_name,
+                official_domain=official_domain,
+                careers_url=source.careers_url or "",
+                verification_status="verified",
+                evidence_summary=f"Automated ATS ingestion: {record.source_name} ({record.board_identifier})",
+            )
         )
-        db.add(job)
         db.flush()
 
+    # 3. Classify employment type and extract metadata
+    emp_type = classify_employment_type(record.title, record.employment_type, record.description_text)
+    meta = parse_metadata_from_text(record.title, record.location_text, record.description_text)
+
+    # 4. Lookup existing job via stable occurrence: (source_id, external_job_id)
     occ = db.scalar(
         select(JobOccurrence).where(
             JobOccurrence.source_id == source.id,
-            JobOccurrence.external_job_id == payload.external_job_id,
+            JobOccurrence.external_job_id == record.external_job_id,
         )
     )
-    if occ is None:
-        occ = JobOccurrence(
-            job_id=job.id,
-            source_id=source.id,
-            external_job_id=payload.external_job_id,
-            apply_url=payload.apply_url,
-        )
-        db.add(occ)
 
+    is_new = False
+    is_updated = False
+    now = datetime.now(UTC)
+
+    if occ is not None:
+        # Existing job linked to this exact external ID
+        job = db.get(Job, occ.job_id)
+        if job is not None:
+            # Check for updates - update changed job info even if new description is shorter
+            changed = False
+            if record.title and job.title != record.title:
+                job.title = record.title
+                changed = True
+            if record.description_text and job.description_text != record.description_text:
+                job.description_text = record.description_text
+                changed = True
+            if record.location_text and job.location_text != record.location_text:
+                job.location_text = record.location_text
+                changed = True
+            if emp_type and job.employment_type != emp_type:
+                job.employment_type = emp_type
+                changed = True
+            if record.department and job.department != record.department:
+                job.department = record.department
+                changed = True
+            if record.apply_url and occ.apply_url != record.apply_url:
+                occ.apply_url = record.apply_url
+                changed = True
+            if record.stipend_min is not None and job.stipend_min != record.stipend_min:
+                job.stipend_min = record.stipend_min
+                job.stipend_max = record.stipend_max
+                job.stipend_currency = record.stipend_currency
+                job.stipend_period = record.stipend_period
+                changed = True
+            if meta["internship_duration"] and not job.internship_duration:
+                job.internship_duration = meta["internship_duration"]
+                changed = True
+            if meta["country_eligibility"] and not job.country_eligibility:
+                job.country_eligibility = meta["country_eligibility"]
+                changed = True
+            if job.is_closed:
+                job.is_closed = False
+                job.closed_at = None
+                changed = True
+
+            if changed:
+                job.updated_at = now
+                is_updated = True
+        else:
+            # Recreate missing job row if orphaned occurrence
+            c_hash = _canonical_hash(comp_name, record.title, record.location_text)
+            job = Job(
+                canonical_hash=c_hash,
+                company_name=comp_name,
+                title=record.title,
+                employment_type=emp_type,
+                location_text=record.location_text,
+                remote_scope=record.remote_scope,
+                department=record.department,
+                work_arrangement=meta["work_arrangement"],
+                country_eligibility=meta["country_eligibility"],
+                internship_duration=meta["internship_duration"],
+                joining_requirements=record.joining_requirements,
+                stipend_min=record.stipend_min,
+                stipend_max=record.stipend_max,
+                stipend_currency=record.stipend_currency,
+                stipend_period=record.stipend_period,
+                description_text=record.description_text,
+                posted_at=record.posted_at,
+                updated_at=record.updated_at or now,
+                is_closed=False,
+            )
+            db.add(job)
+            db.flush()
+            occ.job_id = job.id
+            is_new = True
+    else:
+        # Check if canonical hash exists
+        c_hash = _canonical_hash(comp_name, record.title, record.location_text)
+        existing_canonical = db.scalar(select(Job).where(Job.canonical_hash == c_hash))
+        if existing_canonical is not None:
+            job = existing_canonical
+            # Add occurrence for this new source
+            new_occ = JobOccurrence(
+                job_id=job.id,
+                source_id=source.id,
+                external_job_id=record.external_job_id,
+                apply_url=record.apply_url,
+            )
+            db.add(new_occ)
+            is_updated = True
+        else:
+            # Entirely new job
+            job = Job(
+                canonical_hash=c_hash,
+                company_name=comp_name,
+                title=record.title,
+                employment_type=emp_type,
+                location_text=record.location_text,
+                remote_scope=record.remote_scope,
+                department=record.department,
+                work_arrangement=meta["work_arrangement"],
+                country_eligibility=meta["country_eligibility"],
+                internship_duration=meta["internship_duration"],
+                joining_requirements=record.joining_requirements,
+                stipend_min=record.stipend_min,
+                stipend_max=record.stipend_max,
+                stipend_currency=record.stipend_currency,
+                stipend_period=record.stipend_period,
+                description_text=record.description_text,
+                posted_at=record.posted_at,
+                updated_at=record.updated_at or now,
+                is_closed=False,
+            )
+            db.add(job)
+            db.flush()
+            new_occ = JobOccurrence(
+                job_id=job.id,
+                source_id=source.id,
+                external_job_id=record.external_job_id,
+                apply_url=record.apply_url,
+            )
+            db.add(new_occ)
+            is_new = True
+
+    # 5. Score matching if context or enc provided
+    if ctx is not None:
+        matching_service.score_job_with_context(db, ctx, job, flush=False)
+    elif enc is not None:
+        matching_service.score_job_for_profile(db, enc, job)
+
+    return job, is_new, is_updated
+
+
+def detect_and_close_missing_jobs(db: Session, source_id: int, active_external_ids: set[str]) -> int:
+    """
+    Detect jobs that are no longer listed after a successful complete board scan.
+    Marks them is_closed=True, closed_at=now.
+    Preserves candidate decisions and application history.
+    """
+    if not active_external_ids:
+        # Do not close jobs if scan returned zero due to failure or empty response
+        return 0
+
+    now = datetime.now(UTC)
+    # Find all occurrences for this source
+    occs = db.scalars(
+        select(JobOccurrence).where(JobOccurrence.source_id == source_id)
+    ).all()
+
+    closed_count = 0
+    for occ in occs:
+        if occ.external_job_id not in active_external_ids:
+            job = db.get(Job, occ.job_id)
+            if job and not job.is_closed:
+                job.is_closed = True
+                job.closed_at = now
+                closed_count += 1
+                logger.info("Marked closed job_id=%s ('%s' at %s) no longer present on source %s", job.id, job.title, job.company_name, source_id)
+
+    if closed_count > 0:
+        db.flush()
+    return closed_count
+
+
+def import_manual_job(db: Session, payload: ManualJobImport) -> JobOut:
+    rec = NormalizedJobRecord(
+        source_name=payload.source_name,
+        board_identifier="manual",
+        external_job_id=payload.external_job_id,
+        company_name=payload.company_name,
+        title=payload.title,
+        apply_url=payload.apply_url,
+        description_text=payload.description_text,
+        location_text=payload.location_text,
+        remote_scope=payload.remote_scope,
+        employment_type=payload.employment_type,
+        department=payload.department,
+        work_arrangement=payload.work_arrangement,
+        country_eligibility=payload.country_eligibility,
+        internship_duration=payload.internship_duration,
+        joining_requirements=payload.joining_requirements,
+        stipend_min=payload.stipend_min,
+        stipend_max=payload.stipend_max,
+        stipend_currency=payload.stipend_currency,
+        stipend_period=payload.stipend_period,
+        posted_at=payload.posted_at or datetime.now(UTC),
+    )
+    job, _, _ = ingest_job_record(db, rec)
     profile_service.record_audit(db, "JOB_IMPORTED", f"Imported job_id={job.id} from {payload.source_name}")
     db.flush()
     return JobOut(

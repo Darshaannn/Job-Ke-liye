@@ -401,6 +401,17 @@ export function decideMatch(
   });
 }
 
+export function bulkDecideMatches(
+  matchIds: number[],
+  decision: "approved" | "rejected",
+  notes?: string
+): Promise<{ updated: number; decision: string }> {
+  return apiFetch("/api/v1/matches/bulk-decision", {
+    method: "POST",
+    body: JSON.stringify({ match_ids: matchIds, decision, notes }),
+  });
+}
+
 export function scanAllSources(): Promise<{
   status: string;
   task_id: number;

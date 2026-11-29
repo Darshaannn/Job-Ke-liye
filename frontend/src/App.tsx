@@ -43,6 +43,7 @@ import {
   SourceItem,
   TrackerItemData,
   approvePackage,
+  bulkDecideMatches,
   cancelDiscoveryTask,
   createCompany,
   createContact,
@@ -143,7 +144,10 @@ export default function App() {
   const [trackerItems, setTrackerItems] = useState<TrackerItemData[]>([]);
 
   // Inbox & Filter state
-  const [inboxFilter, setInboxFilter] = useState<string>("all_vacancies");
+  const [inboxFilter, setInboxFilter] = useState<string>("recommended");
+  const [inboxSourceFilter, setInboxSourceFilter] = useState<string>("");
+  const [inboxSortBy, setInboxSortBy] = useState<string>("fit_score");
+  const [selectedMatchIds, setSelectedMatchIds] = useState<number[]>([]);
   const [selectedJob, setSelectedJob] = useState<MatchItem | null>(null);
 
   // Discovery state
@@ -199,21 +203,31 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
 
-  async function loadInbox(page = 1, filter = inboxFilter, search = inboxSearch) {
+  async function loadInbox(page = 1, filter = inboxFilter, search = inboxSearch, source = inboxSourceFilter, sort = inboxSortBy) {
     setInboxLoading(true);
     try {
       let eligibility: string | undefined = undefined;
       let decision: string | undefined = undefined;
-      if (filter === "recommended") eligibility = "eligible";
-      else if (filter === "review") eligibility = "review";
-      else if (filter === "excluded") eligibility = "excluded";
-      else if (filter === "approved") decision = "approved";
-      else if (filter === "rejected") decision = "rejected";
+      if (filter === "recommended") {
+        eligibility = "eligible";
+        decision = "none";
+      } else if (filter === "review") {
+        eligibility = "review";
+        decision = "none";
+      } else if (filter === "excluded") {
+        eligibility = "excluded";
+      } else if (filter === "approved") {
+        decision = "approved";
+      } else if (filter === "rejected") {
+        decision = "rejected";
+      }
 
       const res = await fetchMatches({
         eligibility,
         decision,
         search: search || undefined,
+        company: source || undefined,
+        sort_by: sort,
         page,
         page_size: 25,
       });
@@ -222,10 +236,22 @@ export default function App() {
       setInboxPage(res.page);
       setInboxTotalPages(res.total_pages);
       setInboxCounts(res.counts);
+      setSelectedMatchIds([]);
     } catch (err) {
       console.error("Failed to load inbox page", err);
     } finally {
       setInboxLoading(false);
+    }
+  }
+
+  async function handleBulkDecision(decision: "approved" | "rejected") {
+    if (selectedMatchIds.length === 0) return;
+    try {
+      await bulkDecideMatches(selectedMatchIds, decision);
+      await loadInbox(inboxPage);
+      await loadAll();
+    } catch (e) {
+      alert("Bulk decision failed: " + (e instanceof Error ? e.message : String(e)));
     }
   }
 
@@ -1082,7 +1108,7 @@ export default function App() {
             <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
               {/* Search & Refresh Controls */}
               <div style={{ display: "flex", gap: 12, alignItems: "center", justifyContent: "space-between", flexWrap: "wrap" }}>
-                <div style={{ display: "flex", gap: 8, alignItems: "center", flex: 1, minWidth: 280 }}>
+                <div style={{ display: "flex", gap: 8, alignItems: "center", flex: 1, minWidth: 280, flexWrap: "wrap" }}>
                   <input
                     type="text"
                     placeholder="Search by job title, company, or skills..."
@@ -1090,11 +1116,12 @@ export default function App() {
                     onChange={(e) => setInboxSearch(e.target.value)}
                     onKeyDown={(e) => {
                       if (e.key === "Enter") {
-                        loadInbox(1, inboxFilter, inboxSearch);
+                        loadInbox(1, inboxFilter, inboxSearch, inboxSourceFilter, inboxSortBy);
                       }
                     }}
                     style={{
                       flex: 1,
+                      minWidth: 200,
                       padding: "8px 12px",
                       borderRadius: 6,
                       backgroundColor: C.surface,
@@ -1103,8 +1130,51 @@ export default function App() {
                       fontSize: 13,
                     }}
                   />
+                  {/* Source / Company Filter */}
+                  <select
+                    value={inboxSourceFilter}
+                    onChange={(e) => {
+                      setInboxSourceFilter(e.target.value);
+                      loadInbox(1, inboxFilter, inboxSearch, e.target.value, inboxSortBy);
+                    }}
+                    style={{
+                      padding: "8px 12px",
+                      borderRadius: 6,
+                      backgroundColor: C.surface,
+                      border: `1px solid ${C.border}`,
+                      color: "#fff",
+                      fontSize: 13,
+                    }}
+                  >
+                    <option value="">All Companies ({sources.length})</option>
+                    {Array.from(new Set(sources.map((s) => s.company_name).filter((c): c is string => Boolean(c)))).sort().map((c) => (
+                      <option key={c} value={c}>{c}</option>
+                    ))}
+                  </select>
+
+                  {/* Sort Filter */}
+                  <select
+                    value={inboxSortBy}
+                    onChange={(e) => {
+                      setInboxSortBy(e.target.value);
+                      loadInbox(1, inboxFilter, inboxSearch, inboxSourceFilter, e.target.value);
+                    }}
+                    style={{
+                      padding: "8px 12px",
+                      borderRadius: 6,
+                      backgroundColor: C.surface,
+                      border: `1px solid ${C.border}`,
+                      color: "#fff",
+                      fontSize: 13,
+                    }}
+                  >
+                    <option value="fit_score">Highest Fit Score</option>
+                    <option value="posted_at">Most Recent Posting</option>
+                    <option value="updated_at">Recently Scored</option>
+                  </select>
+
                   <button
-                    onClick={() => loadInbox(1, inboxFilter, inboxSearch)}
+                    onClick={() => loadInbox(1, inboxFilter, inboxSearch, inboxSourceFilter, inboxSortBy)}
                     style={{
                       padding: "8px 14px",
                       borderRadius: 6,
@@ -1116,13 +1186,14 @@ export default function App() {
                       cursor: "pointer",
                     }}
                   >
-                    Search
+                    Apply
                   </button>
-                  {inboxSearch && (
+                  {(inboxSearch || inboxSourceFilter) && (
                     <button
                       onClick={() => {
                         setInboxSearch("");
-                        loadInbox(1, inboxFilter, "");
+                        setInboxSourceFilter("");
+                        loadInbox(1, inboxFilter, "", "", inboxSortBy);
                       }}
                       style={{
                         padding: "8px 10px",
@@ -1142,6 +1213,71 @@ export default function App() {
                   Total results: <strong style={{ color: "#fff" }}>{inboxTotal}</strong>
                 </div>
               </div>
+
+              {/* Bulk Selection Bar */}
+              {selectedMatchIds.length > 0 && (
+                <div style={{
+                  padding: "10px 16px",
+                  borderRadius: 6,
+                  backgroundColor: "#312e81",
+                  border: "1px solid #4338ca",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  flexWrap: "wrap",
+                  gap: 12,
+                }}>
+                  <div style={{ fontSize: 13, fontWeight: 600 }}>
+                    Selected {selectedMatchIds.length} vacancies
+                  </div>
+                  <div style={{ display: "flex", gap: 8 }}>
+                    <button
+                      onClick={() => handleBulkDecision("approved")}
+                      style={{
+                        padding: "6px 12px",
+                        borderRadius: 4,
+                        backgroundColor: C.green,
+                        color: "#fff",
+                        border: "none",
+                        fontSize: 12,
+                        fontWeight: 600,
+                        cursor: "pointer",
+                      }}
+                    >
+                      Approve Selected ({selectedMatchIds.length})
+                    </button>
+                    <button
+                      onClick={() => handleBulkDecision("rejected")}
+                      style={{
+                        padding: "6px 12px",
+                        borderRadius: 4,
+                        backgroundColor: C.red,
+                        color: "#fff",
+                        border: "none",
+                        fontSize: 12,
+                        fontWeight: 600,
+                        cursor: "pointer",
+                      }}
+                    >
+                      Reject Selected ({selectedMatchIds.length})
+                    </button>
+                    <button
+                      onClick={() => setSelectedMatchIds([])}
+                      style={{
+                        padding: "6px 10px",
+                        borderRadius: 4,
+                        backgroundColor: "#1e1b4b",
+                        color: C.muted,
+                        border: "none",
+                        fontSize: 12,
+                        cursor: "pointer",
+                      }}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {/* Filter Tabs */}
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap", borderBottom: `1px solid ${C.border}`, paddingBottom: 12 }}>
@@ -1275,9 +1411,22 @@ export default function App() {
                       }}
                     >
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 12 }}>
-                        <div>
-                          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
-                            <span style={{ fontWeight: 700, fontSize: 16 }}>{m.job_title}</span>
+                        <div style={{ display: "flex", alignItems: "flex-start", gap: 12 }}>
+                          <input
+                            type="checkbox"
+                            checked={selectedMatchIds.includes(m.id)}
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                setSelectedMatchIds((prev) => [...prev, m.id]);
+                              } else {
+                                setSelectedMatchIds((prev) => prev.filter((id) => id !== m.id));
+                              }
+                            }}
+                            style={{ marginTop: 4, width: 16, height: 16, cursor: "pointer" }}
+                          />
+                          <div>
+                            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
+                              <span style={{ fontWeight: 700, fontSize: 16 }}>{m.job_title}</span>
                             <span
                               style={{
                                 fontSize: 11,
@@ -1311,6 +1460,7 @@ export default function App() {
                             <span>Location: {m.location_text || "unknown"}</span>
                             <span>Stipend: {m.stipend_min ? `₹${m.stipend_min}/mo` : "Unknown / Unspecified"}</span>
                           </div>
+                        </div>
                         </div>
 
                         {/* Match Score & Action Buttons */}

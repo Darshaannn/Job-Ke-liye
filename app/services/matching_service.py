@@ -125,27 +125,38 @@ def evaluate_eligibility(
     if target_roles:
         matched_role = False
         text_to_check = f"{title_lower} {desc_lower}"
+        # Technical domains mapped strictly
         for role in target_roles:
-            role_key = role.lower()
-            aliases = SKILL_TAXONOMY.get(role_key, [role_key.replace("_", " ")])
+            role_key = role.lower().replace("-", "_").replace(" ", "_")
+            aliases = SKILL_TAXONOMY.get(role_key, [role.lower()])
             for alias in aliases:
-                pattern = r"\b" + re.escape(alias) + r"\b"
+                pattern = r"\b" + re.escape(alias.lower()) + r"\b"
                 if re.search(pattern, text_to_check):
                     matched_role = True
                     break
             if matched_role:
                 break
-        if not matched_role:
+        
+        # Unrelated domains (sales, legal, customer support, marketing, HR) must be strictly excluded if candidate selected engineering
+        unrelated_domains = [
+            "sales", "business development", "marketing", "human resources", "talent acquisition",
+            "recruiting", "legal", "compliance", "customer support", "accounting", "public relations"
+        ]
+        has_unrelated = any(re.search(r"\b" + re.escape(ud) + r"\b", title_lower) for ud in unrelated_domains)
+        if has_unrelated and not matched_role:
+            exclusions.append(f"Role title '{job.title}' belongs to an unrelated domain (not in selected preferences)")
+        elif not matched_role:
+            # If technical dev keywords present in title or tech description, allow or mark review
             dev_keywords = ["python", "react", "developer", "engineering", "engineer", "software", "tech", "data", "ai", "coding"]
-            if any(re.search(r"\b" + re.escape(kw) + r"\b", text_to_check) for kw in dev_keywords):
+            if any(re.search(r"\b" + re.escape(kw) + r"\b", title_lower) for kw in dev_keywords):
                 matched_role = True
-            elif not bool(re.search(intern_pattern, title_lower)):
+            else:
                 unknowns.append("Job domain does not explicitly match selected target roles")
 
-    # 3. Location and India-Remote Verification
-    # Differentiate Remote USA / EMEA from Remote India
+    # 3. Location and India-Remote Strict Verification
     loc = (job.location_text or "").lower()
     scope = (job.remote_scope or "").lower()
+    work_arr = (job.work_arrangement or "").lower()
 
     # Confirmed incompatible regions (e.g. US, Americas, Europe, UK, Canada, Ireland, specific US/EU cities and states)
     incompatible_geo = [
@@ -154,29 +165,56 @@ def evaluate_eligibility(
         "london", "california", "texas", "washington", "austin", "seattle", "dublin", "ireland", "toronto",
         "austin, tx", "lisbon", "lisbon, pt", "london, uk", "barcelona", "bucharest", "belgrade", "vienna", "austria",
         "honolulu, hi", "palo alto, ca", "palo alto", "denver, co", "denver", "chicago, il", "chicago",
-        "foster city, ca", "foster city", "uk", "luxembourg", "doha", "qatar", "seoul", "singapore"
+        "foster city, ca", "foster city", "uk", "luxembourg", "doha", "qatar", "seoul", "singapore",
+        "netherlands", "amsterdam", "poland", "warsaw", "brazil", "japan", "tokyo"
     ]
-    # Check title as well for geographic markers (e.g. "Software Engineer Intern (2027) - Austin, TX")
     full_loc_context = f"{loc} {title_lower}"
     confirmed_incompatible = any(re.search(r"\b" + re.escape(geo) + r"\b", full_loc_context) for geo in incompatible_geo)
 
-    confirmed_india = (
-        any(re.search(r"\b" + re.escape(ind) + r"\b", loc) for ind in ["india", "mumbai", "bengaluru", "bangalore", "delhi", "hyderabad", "pune", "gurugram", "noida", "chennai"])
-        or scope == "remote_india"
-    )
+    is_mumbai = bool(re.search(r"\b(mumbai|navi mumbai|thane)\b", loc))
+    is_other_india = bool(re.search(r"\b(bengaluru|bangalore|delhi|hyderabad|pune|gurugram|gurgaon|noida|chennai|kolkata|ahmedabad)\b", loc))
+    is_explicit_india = bool(re.search(r"\b(india)\b", loc)) or scope == "remote_india" or job.country_eligibility == "India"
+    is_remote_context = "remote" in loc or "remote" in title_lower or scope in {"remote_india", "international_remote_india_eligible", "anywhere", "worldwide"} or work_arr == "remote"
 
-    confirmed_global_remote = (
-        scope in {"international_remote_india_eligible", "anywhere", "worldwide"}
-        or ("remote" in loc and ("worldwide" in loc or "anywhere" in loc or "global" in loc or "apac" in loc or "india" in loc))
-    )
+    # Evaluate Allowed Locations Preference if specified
+    if allowed_locations:
+        loc_pref_matched = False
+        allowed_set = set(allowed_locations)
 
+        # Check Mumbai Onsite / Hybrid
+        if ("mumbai_onsite" in allowed_set or "mumbai_hybrid" in allowed_set) and is_mumbai:
+            loc_pref_matched = True
+        
+        # Check Remote India
+        if "remote_india" in allowed_set and (scope == "remote_india" or (is_remote_context and (is_explicit_india or is_mumbai or is_other_india))):
+            loc_pref_matched = True
+
+        # Check International Remote Accepting India
+        if "international_remote_india_eligible" in allowed_set:
+            if scope == "international_remote_india_eligible" or (is_remote_context and (job.country_eligibility == "Worldwide" or "worldwide" in loc or "anywhere" in loc)):
+                loc_pref_matched = True
+
+        # Bengaluru onsite must NOT match a Mumbai-only preference!
+        if is_other_india and not is_remote_context:
+            if not any(pref in allowed_set for pref in ["all_india_onsite", "pan_india", "remote_india"]):
+                if not (is_mumbai and ("mumbai_onsite" in allowed_set or "mumbai_hybrid" in allowed_set)):
+                    exclusions.append(f"Onsite location '{job.location_text}' does not match candidate's selected city/remote preferences")
+                    loc_pref_matched = False
+
+    # Country & Geography gates
     if scope in {"us_only", "eu_only", "ineligible", "north_america_only"}:
         exclusions.append(f"Remote scope '{job.remote_scope}' is strictly not eligible for candidates in India")
-    elif confirmed_incompatible and not confirmed_india:
+    elif confirmed_incompatible and not is_explicit_india and not is_mumbai and not is_other_india:
         exclusions.append(f"Location '{job.location_text}' is outside India and not eligible for Indian candidates")
-    elif not confirmed_india and not confirmed_global_remote:
-        # Remote without specified country eligibility -> Needs Review
-        unknowns.append(f"Country eligibility for remote location '{job.location_text}' is unknown; review required")
+    elif "apac" in loc and not is_explicit_india:
+        # APAC eligibility does NOT automatically imply India eligibility -> Needs Review
+        unknowns.append(f"Location '{job.location_text}' lists APAC; explicit India candidate eligibility must be verified")
+    elif not is_explicit_india and not is_mumbai and not is_other_india:
+        if is_remote_context and (job.country_eligibility == "Worldwide" or "worldwide" in loc or "anywhere" in loc):
+            # Worldwide remote qualifies only when there is no contradictory restriction
+            pass
+        else:
+            unknowns.append(f"Country eligibility for location '{job.location_text}' is unverified; manual review required")
 
     # 4. Posting Freshness Filter
     if posting_freshness_days and job.posted_at:

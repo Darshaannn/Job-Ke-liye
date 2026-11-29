@@ -96,89 +96,75 @@ def execute_discovery_scan_sync(task_id: int) -> dict:
                 total_scanned += 1
                 total_retrieved += len(jobs_data)
 
-                # Process batch of jobs in a clean transaction
+                # Process batch of jobs through unified ingestion in a clean transaction
+                active_ext_ids: set[str] = set()
+                comp_name = src.company_name or token.capitalize()
+
                 with session_factory() as batch_db:
-                    comp_name = src.company_name or token.capitalize()
-                    
-                    # Ensure company record exists
-                    comp_row = batch_db.scalar(select(Company).where(Company.name == comp_name))
-                    if comp_row is None:
-                        batch_db.add(
-                            Company(
-                                name=comp_name,
-                                official_domain=f"{token.lower()}.com",
-                                careers_url=src.careers_url or f"https://{token.lower()}.com/careers",
-                                verification_status="verified",
-                                evidence_summary=f"Automated ATS source: {src.name} (board: {token})",
-                            )
-                        )
-
                     for item in jobs_data:
-                        title = item["title"]
-                        title_lower = title.lower()
+                        ext_id = str(item["external_job_id"])
+                        active_ext_ids.add(ext_id)
 
-                        import re
-                        is_intern = bool(re.search(r"\b(intern|internship|trainee|fellow|fellowship)\b", title_lower))
-                        is_senior = bool(re.search(r"\b(manager|lead|director|senior|vp|executive|communications manager)\b", title_lower))
-                        if is_intern:
-                            total_internships += 1
-                            emp_type = "internship"
-                        elif is_senior:
-                            emp_type = "full_time"
-                        else:
-                            emp_type = item.get("employment_type") or "unknown"
+                        # Parse posted date if valid iso
+                        p_date = None
+                        raw_date = item.get("posted_at")
+                        if raw_date:
+                            try:
+                                p_date = datetime.fromisoformat(raw_date.replace("Z", "+00:00"))
+                            except Exception:
+                                p_date = None
 
-                        # Find existing job using indexed occurrences to prevent false collisions
-                        existing_job = batch_db.scalar(
-                            select(Job).join(JobOccurrence).where(
-                                JobOccurrence.source_id == src.id,
-                                JobOccurrence.external_job_id == item["external_job_id"],
-                            )
+                        norm_rec = discovery_service.NormalizedJobRecord(
+                            source_id=src.id,
+                            source_name=src.name,
+                            board_identifier=token,
+                            external_job_id=ext_id,
+                            company_name=comp_name,
+                            title=item["title"],
+                            apply_url=item.get("apply_url", ""),
+                            description_text=item.get("description_text", item["title"]),
+                            location_text=item.get("location_text", "unknown"),
+                            remote_scope="remote_india" if "remote" in item.get("location_text", "").lower() else "unknown",
+                            employment_type=item.get("employment_type", ""),
+                            department=item.get("department"),
+                            posted_at=p_date,
                         )
 
-                        if existing_job is not None:
-                            total_duplicates += 1
-                            job = existing_job
-                            job.employment_type = emp_type
-                            job.location_text = item["location_text"]
-                            if len(item["description_text"]) > len(job.description_text or ""):
-                                job.description_text = item["description_text"]
-                        else:
+                        job, is_new, is_upd = discovery_service.ingest_job_record(
+                            batch_db, norm_rec, ctx=ctx
+                        )
+
+                        if is_new:
                             total_new += 1
-                            c_hash = discovery_service._canonical_hash(comp_name, title, item.get("location_text", "unknown"))
-                            job = Job(
-                                canonical_hash=c_hash,
-                                company_name=comp_name,
-                                title=title,
-                                employment_type=emp_type,
-                                location_text=item.get("location_text", "unknown"),
-                                remote_scope="remote_india" if "remote" in item.get("location_text", "").lower() else "unknown",
-                                description_text=item.get("description_text", title),
-                            )
-                            batch_db.add(job)
-                            batch_db.flush()
-
-                            occ = JobOccurrence(
-                                job_id=job.id,
-                                source_id=src.id,
-                                external_job_id=item["external_job_id"],
-                                apply_url=item.get("apply_url", ""),
-                            )
-                            batch_db.add(occ)
-
-                        # Match scoring with fast-fail cache
-                        match_res = matching_service.score_job_with_context(batch_db, ctx, job, flush=False)
-                        if match_res.eligibility_status.value == "eligible":
-                            total_eligible += 1
-                        elif match_res.eligibility_status.value == "review":
-                            total_review += 1
                         else:
-                            total_excluded += 1
+                            total_duplicates += 1
+
+                        if job.employment_type == "internship":
+                            total_internships += 1
+
+                        # Query match score stats for dashboard aggregation
+                        m_row = batch_db.scalar(
+                            select(matching_service.Match).where(
+                                matching_service.Match.job_id == job.id,
+                                matching_service.Match.owner_id == ctx.owner_id,
+                            )
+                        )
+                        if m_row:
+                            if m_row.eligibility_status == "eligible":
+                                total_eligible += 1
+                            elif m_row.eligibility_status == "review":
+                                total_review += 1
+                            else:
+                                total_excluded += 1
+
+                    # Detect and mark jobs that were closed / removed from this source board
+                    discovery_service.detect_and_close_missing_jobs(batch_db, src.id, active_ext_ids)
 
                     # Update source success timestamp and task progress
                     src_to_upd = batch_db.get(Source, src.id)
                     if src_to_upd:
                         src_to_upd.last_success_at = datetime.now(UTC)
+                        src_to_upd.last_vacancy_count = len(jobs_data)
 
                     t_to_upd = batch_db.get(Task, task_id)
                     if t_to_upd:
@@ -198,7 +184,12 @@ def execute_discovery_scan_sync(task_id: int) -> dict:
                     batch_db.add(
                         PersistedEvent(
                             event_type="DISCOVERY_PROGRESS",
-                            summary=f"Scanned {comp_name} ({total_scanned}/{len(sources)}): {len(jobs_data)} jobs retrieved",
+                            payload_json=json.dumps({
+                                "task_id": task_id,
+                                "source": src.name,
+                                "scanned": total_scanned,
+                                "total_sources": len(sources),
+                            }),
                         )
                     )
                     batch_db.commit()
