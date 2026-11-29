@@ -1,9 +1,10 @@
 import json
 from datetime import UTC, datetime, timezone
+from typing import Any
 
 from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.responses import StreamingResponse
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select, text, update
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
@@ -363,6 +364,7 @@ def list_matches(
     )
 
     # Sorting
+    order_col: Any
     if sort_by == "posted_at":
         order_col = Job.posted_at.desc() if sort_dir == "desc" else Job.posted_at.asc()
     elif sort_by == "updated_at":
@@ -1184,9 +1186,9 @@ def update_scheduler_settings(
     if "enabled" in payload:
         profile_service.set_control(db, "scheduled_discovery_enabled", bool(payload["enabled"]))
     if "frequency" in payload:
-        profile_service.set_control(db, "scheduled_discovery_frequency", str(payload["frequency"]))
+        profile_service.set_text_control(db, "scheduled_discovery_frequency", str(payload["frequency"]))
     if "preferred_time" in payload:
-        profile_service.set_control(db, "scheduled_discovery_time", str(payload["preferred_time"]))
+        profile_service.set_text_control(db, "scheduled_discovery_time", str(payload["preferred_time"]))
     db.commit()
     return {"status": "updated"}
 
@@ -1304,7 +1306,7 @@ def run_discovery_scan(
                 ),
             )
             imported += 1
-            job_row = db.get(Job, job_out.id)
+            job_row = db.get(Job, job_out.id)  # type: ignore[assignment]
 
         if job_row is not None:
             m_out = matching_service.score_job_for_profile(db, enc, job_row)
@@ -1354,7 +1356,7 @@ def list_sources(
             "careers_url": r.careers_url,
             "enabled": r.enabled,
             "verification_status": getattr(r, "verification_status", "unverified"),
-            "last_verified_at": r.last_verified_at.isoformat() if getattr(r, "last_verified_at", None) else None,
+            "last_verified_at": r.last_verified_at.isoformat() if r.last_verified_at is not None else None,
             "last_vacancy_count": getattr(r, "last_vacancy_count", None),
             "verification_notes": getattr(r, "verification_notes", None),
             "last_success_at": r.last_success_at.isoformat() if r.last_success_at else None,
@@ -1382,7 +1384,7 @@ def verify_all_sources(
             continue
         res = discovery_service.verify_ats_source(provider, board)
         s.verification_status = str(res.get("status", "unverified"))
-        s.last_vacancy_count = int(res.get("count", 0))
+        s.last_vacancy_count = int(str(res.get("count", 0) or 0))
         s.verification_notes = str(res.get("notes", ""))
         s.last_verified_at = datetime.now(UTC)
         verified_results.append({
@@ -1554,9 +1556,9 @@ def bulk_decide_matches(
         .where(Match.id.in_(match_ids), Match.owner_id == "local_user")
         .values(candidate_decision=decision, decision_notes=notes, decided_at=now)
     )
-    res = db.execute(stmt)
+    res_exec: Any = db.execute(stmt)
     db.commit()
-    return {"updated": res.rowcount, "decision": decision}
+    return {"updated": res_exec.rowcount, "decision": decision}
 
 
 @api_router.post("/matches/{match_id}/decision")

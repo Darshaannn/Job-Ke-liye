@@ -87,7 +87,8 @@ class SystemSetting(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     key: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
-    value_bool: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    value_bool: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    value_text: Mapped[str | None] = mapped_column(String(255), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
     )

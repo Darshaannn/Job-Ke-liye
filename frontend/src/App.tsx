@@ -642,12 +642,17 @@ export default function App() {
               <span style={{ fontWeight: 700, fontSize: 16, letterSpacing: -0.3 }}>CareerPilot</span>
             </div>
           )}
-          <button onClick={() => setCollapsed(!collapsed)} style={{ background: "none", border: "none", color: C.muted, cursor: "pointer", padding: 4 }}>
+          <button
+            type="button"
+            aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+            onClick={() => setCollapsed(!collapsed)}
+            style={{ background: "none", border: "none", color: C.muted, cursor: "pointer", padding: 4 }}
+          >
             <Menu size={18} />
           </button>
         </div>
 
-        <nav style={{ flex: 1, padding: "12px 8px", display: "flex", flexDirection: "column", gap: 4, overflowY: "auto" }}>
+        <nav aria-label="Primary navigation" style={{ flex: 1, padding: "12px 8px", display: "flex", flexDirection: "column", gap: 4, overflowY: "auto" }}>
           {[
             { id: "overview", label: "Overview", icon: LayoutDashboard },
             { id: "discovery", label: "Live Discovery", icon: Radio, badge: sources.filter((s) => s.enabled).length },
@@ -667,6 +672,9 @@ export default function App() {
             return (
               <button
                 key={item.id}
+                type="button"
+                aria-current={active ? "page" : undefined}
+                title={collapsed ? item.label : undefined}
                 onClick={() => setTab(item.id as NavTab)}
                 style={{
                   display: "flex",

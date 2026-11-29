@@ -15,7 +15,7 @@ if "careerpilot_test" not in configured_db.lower():
     print("\n[STRICT SAFETY GATE TRIGGERED]")
     print(f"DATABASE_URL is set to '{configured_db}'.")
     print("Automated test scripts must strictly run against 'careerpilot_test'.")
-    print("Set DATABASE_URL=postgresql+psycopg://careerpilot_app:Darshan%4017@127.0.0.1:5432/careerpilot_test to run.")
+    print("Set DATABASE_URL=postgresql+psycopg://careerpilot_app:CHANGE_ME@127.0.0.1:5432/careerpilot_test to run.")
     sys.exit(1)
 
 # Dedicated isolated test server port (8001 by default, or TEST_SERVER_PORT)
@@ -103,8 +103,9 @@ st, job_res = api_call('/jobs/import', 'POST', {
 print('5. Job Imported & Scored:', st, job_res['company_name'], job_res['title'])
 
 # 6. Matches check
-st, matches = api_call('/matches?include_test=true')
-target_match = [m for m in matches if m['job_id'] == job_res['id']][0]
+st, matches_resp = api_call('/matches?include_test=true&page_size=100&search=Test+Synthetic+Lab')
+match_items = matches_resp['items'] if isinstance(matches_resp, dict) else matches_resp
+target_match = [m for m in match_items if m['job_id'] == job_res['id']][0]
 match_id = target_match['id']
 print('6. Match Evaluated:', st, target_match['job_title'], 'Status:', target_match['eligibility_status'], 'Score:', target_match['fit_score'])
 
@@ -143,6 +144,17 @@ print('9. Package Draft Edited & Revalidated:', st, 'Rev:', updated_pkg['package
 st, apprv = api_call(f'/packages/{pkg_id}/approve', 'POST', {'payload_hash': updated_pkg['payload_hash'], 'attachment_hash': updated_pkg['attachment_hash']})
 print('10. Package Approved:', st, 'Nonce:', apprv['nonce'])
 
+# 10b. Manual Handoff Execution
+import uuid
+st, exec_res = api_call('/applications/execute', 'POST', {
+    'package_id': pkg_id,
+    'approval_nonce': apprv['nonce'],
+    'idempotency_key': f'e2e-{uuid.uuid4().hex[:16]}',
+    'source_name': 'linkedin',
+    'manual_confirmed': True,
+})
+print('10b. Manual Handoff Executed:', st, exec_res['status'], exec_res['proof_kind'])
+
 # 11. Company Research
 st, comps = api_call('/companies')
 if not any(c['name'] == 'Test Synthetic Lab' for c in comps):
@@ -161,16 +173,22 @@ comp_id = target_comp['id']
 st, researched = api_call(f'/companies/{comp_id}/research', 'POST')
 print('11. Company Researched:', st, researched['name'], researched['official_domain'], researched['verification_status'])
 
-# 12. Manual verified contact addition
-st, contact = api_call('/contacts', 'POST', {
-    'company_id': comp_id,
-    'full_name': 'Test Recruiting Partner',
-    'role_title': 'Talent Lead',
-    'email': 'recruiting@example.com',
-    'source_url': 'https://example.com/team',
-    'is_verified_hiring_contact': True
-})
-print('12a. Verified Contact Added:', st, contact['full_name'])
+# 12. Manual verified contact addition (reuse if already present in test DB)
+st, contacts = api_call(f'/contacts?company_id={comp_id}')
+existing_contacts = [c for c in contacts if c.get('company_id') == comp_id and not c.get('opted_out')]
+if existing_contacts:
+    contact = existing_contacts[0]
+    print('12a. Verified Contact Reused:', st, contact['full_name'])
+else:
+    st, contact = api_call('/contacts', 'POST', {
+        'company_id': comp_id,
+        'full_name': 'Test Recruiting Partner',
+        'role_title': 'Talent Lead',
+        'email': 'recruiting@example.com',
+        'source_url': 'https://example.com/team',
+        'is_verified_hiring_contact': True
+    })
+    print('12a. Verified Contact Added:', st, contact['full_name'])
 
 st, draft = api_call('/outreach/drafts', 'POST', {
     'company_id': comp_id,
@@ -180,8 +198,17 @@ st, draft = api_call('/outreach/drafts', 'POST', {
 })
 print('12b. Outreach Draft Generated:', st, 'Channel:', draft['channel'], 'Status:', draft['status'])
 
-# 13. Tracker Items Check
+# 13. Tracker Items & Follow-Up Reminder Check
 st, trk = api_call('/tracker/items')
 print('13. Tracker Items:', st, len(trk), 'Item Status:', trk[0]['status'])
 
-print('\n>>> ALL 13 TEST PIPELINE STAGES PASSED IN ISOLATED TEST ENVIRONMENT! <<<')
+st, trk_upd = api_call(f"/tracker/items/{match_id}/status", 'PUT', {
+    'status': 'Applied - user reported',
+    'notes': 'E2E manual handoff confirmed',
+})
+print('13b. Tracker Status Updated:', st, trk_upd['status'])
+
+st, rems = api_call('/reminders?status=pending')
+print('13c. Auto Follow-Up Reminders:', st, len(rems))
+
+print('\n>>> ALL TEST PIPELINE STAGES PASSED IN ISOLATED TEST ENVIRONMENT! <<<')

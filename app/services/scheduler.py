@@ -328,7 +328,7 @@ def check_and_trigger_scheduled_discovery(db) -> bool:
 
     # Trigger scheduled discovery task
     discovery_service.enqueue_task(db, "discovery_scan", json.dumps({"trigger": "scheduled"}))
-    profile_service.set_control(db, "last_scheduled_discovery_at", datetime.now(UTC).isoformat())
+    profile_service.set_text_control(db, "last_scheduled_discovery_at", datetime.now(UTC).isoformat())
     db.add(
         PersistedEvent(
             event_type="SCHEDULED_DISCOVERY_TRIGGERED",

@@ -221,6 +221,17 @@ def set_control(db: Session, key: str, value: bool) -> ControlStateOut:
     return get_controls(db)
 
 
+def set_text_control(db: Session, key: str, value: str) -> None:
+    row = db.scalar(select(SystemSetting).where(SystemSetting.key == key))
+    if row is None:
+        row = SystemSetting(key=key, value_bool=False, value_text=value)
+        db.add(row)
+    else:
+        row.value_text = value
+    record_audit(db, "CONTROL_CHANGED", f"Set {key}={value}")
+    db.flush()
+
+
 def export_local_data(db: Session, enc: EncryptionService) -> str:
     data = {
         "profile": read_profile(db, enc).model_dump(mode="json"),
