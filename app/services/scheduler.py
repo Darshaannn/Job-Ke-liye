@@ -44,11 +44,10 @@ def get_schedule_settings(db) -> dict:
 
 async def run_discovery_scan_task(payload: dict) -> dict:
     """Execute a discovery scan for all enabled sources or specified sources."""
-    from app.core.encryption import EncryptionService
-    from app.core.config import get_settings
+    from app.core.encryption import EncryptionService, OSKeyringAdapter
     from app.services import matching_service
 
-    enc = EncryptionService(get_settings().encryption_secret.get_secret_value())
+    enc = EncryptionService(OSKeyringAdapter(), auto_provision=True)
     session_factory = get_session_factory()
 
     total_scanned = 0
@@ -94,14 +93,18 @@ async def run_discovery_scan_task(payload: dict) -> dict:
                 for item in jobs_data:
                     title = item["title"]
                     title_lower = title.lower()
-                    is_intern = "intern" in title_lower or "trainee" in title_lower or "fellow" in title_lower
+                    
+                    # Whole-word internship classification
+                    import re
+                    is_intern = bool(re.search(r"\b(intern|internship|trainee|fellow|fellowship)\b", title_lower))
+                    is_senior = bool(re.search(r"\b(manager|lead|director|senior|vp|executive|communications manager)\b", title_lower))
                     if is_intern:
                         internships_count += 1
                         emp_type = "internship"
-                    elif any(w in title_lower for w in ["manager", "lead", "director", "senior", "vp", "executive"]):
+                    elif is_senior:
                         emp_type = "full_time"
                     else:
-                        emp_type = "unknown"
+                        emp_type = item.get("employment_type") or "unknown"
 
                     company_display = src.company_name or token.capitalize()
                     c_hash = discovery_service._canonical_hash(company_display, title, item.get("location_text", "unknown"))

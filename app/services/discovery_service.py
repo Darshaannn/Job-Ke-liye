@@ -122,34 +122,49 @@ def claim_next_task(db: Session, lease_seconds: int = 60) -> Task | None:
     return task
 
 
-def fetch_greenhouse_board(board_token: str, timeout_s: float = 10.0) -> list[dict[str, str]]:
-    """Read-only GET against Greenhouse public Job Board API (no redirects, HTTPS only)."""
+def fetch_greenhouse_board(board_token: str, timeout_s: float = 12.0) -> list[dict[str, str]]:
+    """Read-only GET against Greenhouse public Job Board API with full content and metadata."""
     import httpx
+    import html
+    import re
 
     if not board_token.isalnum() and "-" not in board_token and "_" not in board_token:
         raise ValueError("Invalid Greenhouse board token")
-    url = f"https://boards-api.greenhouse.io/v1/boards/{board_token}/jobs"
+    # ?content=true ensures complete job description HTML is returned
+    url = f"https://boards-api.greenhouse.io/v1/boards/{board_token}/jobs?content=true"
     with httpx.Client(timeout=timeout_s, follow_redirects=False) as client:
         resp = client.get(url)
         resp.raise_for_status()
         data = resp.json()
     results: list[dict[str, str]] = []
     for item in data.get("jobs", []):
+        raw_content = item.get("content", "") or ""
+        clean_text = html.unescape(re.sub(r"<[^>]+>", " ", raw_content))
+        clean_text = " ".join(clean_text.split())
+        if not clean_text:
+            clean_text = str(item.get("title", ""))
+        
+        # Parse posted/updated date
+        posted_at = item.get("updated_at") or item.get("first_published") or ""
+
         results.append(
             {
                 "external_job_id": str(item.get("id", "")),
                 "title": str(item.get("title", "")),
                 "location_text": str((item.get("location") or {}).get("name", "unknown")),
                 "apply_url": str(item.get("absolute_url", "")),
-                "description_text": str(item.get("content", "") or item.get("title", "")),
+                "description_text": clean_text,
+                "employment_type": str(item.get("employment_type") or ""),
+                "posted_at": posted_at,
             }
         )
     return results
 
 
-def fetch_lever_board(site: str, timeout_s: float = 10.0) -> list[dict[str, str]]:
-    """Read-only GET against Lever public Postings API (no redirects, HTTPS only)."""
+def fetch_lever_board(site: str, timeout_s: float = 12.0) -> list[dict[str, str]]:
+    """Read-only GET against Lever public Postings API with full description and commitment metadata."""
     import httpx
+    from datetime import datetime
 
     if not site.replace("-", "").replace("_", "").isalnum():
         raise ValueError("Invalid Lever site identifier")
@@ -158,20 +173,38 @@ def fetch_lever_board(site: str, timeout_s: float = 10.0) -> list[dict[str, str]
         resp = client.get(url)
         resp.raise_for_status()
         data = resp.json()
-    return [
-        {
-            "external_job_id": str(item.get("id", "")),
-            "title": str(item.get("text", "")),
-            "location_text": str((item.get("categories") or {}).get("location", "unknown")),
-            "apply_url": str(item.get("hostedUrl", "")),
-            "description_text": str(item.get("descriptionPlain", "") or item.get("text", "")),
-        }
-        for item in (data if isinstance(data, list) else [])
-    ]
+    
+    results: list[dict[str, str]] = []
+    for item in (data if isinstance(data, list) else []):
+        cats = item.get("categories") or {}
+        commitment = str(cats.get("commitment") or "")
+        loc = str(cats.get("location") or "unknown")
+        
+        # Parse created timestamp (milliseconds)
+        created_at_ms = item.get("createdAt")
+        posted_str = ""
+        if created_at_ms and isinstance(created_at_ms, (int, float)):
+            try:
+                posted_str = datetime.fromtimestamp(created_at_ms / 1000.0, tz=UTC).isoformat()
+            except Exception:
+                pass
+
+        results.append(
+            {
+                "external_job_id": str(item.get("id", "")),
+                "title": str(item.get("text", "")),
+                "location_text": loc,
+                "apply_url": str(item.get("hostedUrl", "")),
+                "description_text": str(item.get("descriptionPlain", "") or item.get("text", "")),
+                "employment_type": commitment,
+                "posted_at": posted_str,
+            }
+        )
+    return results
 
 
-def fetch_ashby_board(board_name: str, timeout_s: float = 10.0) -> list[dict[str, str]]:
-    """Read-only GET against Ashby public Job Posting API (no redirects, HTTPS only)."""
+def fetch_ashby_board(board_name: str, timeout_s: float = 12.0) -> list[dict[str, str]]:
+    """Read-only GET against Ashby public Job Posting API with complete plain description and employmentType."""
     import httpx
 
     if not board_name.replace("-", "").replace("_", "").isalnum():
@@ -181,13 +214,75 @@ def fetch_ashby_board(board_name: str, timeout_s: float = 10.0) -> list[dict[str
         resp = client.get(url)
         resp.raise_for_status()
         data = resp.json()
-    return [
-        {
-            "external_job_id": str(item.get("id", "")),
-            "title": str(item.get("title", "")),
-            "location_text": str(item.get("location", "unknown")),
-            "apply_url": str(item.get("jobUrl", "")),
-            "description_text": str(item.get("descriptionPlain", "") or item.get("title", "")),
-        }
-        for item in data.get("jobs", [])
-    ]
+    
+    results: list[dict[str, str]] = []
+    for item in data.get("jobs", []):
+        results.append(
+            {
+                "external_job_id": str(item.get("id", "")),
+                "title": str(item.get("title", "")),
+                "location_text": str(item.get("location", "unknown")),
+                "apply_url": str(item.get("jobUrl", "") or item.get("applyUrl", "")),
+                "description_text": str(item.get("descriptionPlain", "") or item.get("title", "")),
+                "employment_type": str(item.get("employmentType") or ""),
+                "posted_at": str(item.get("publishedAt") or ""),
+            }
+        )
+    return results
+
+
+def verify_ats_source(provider: str, board_identifier: str, timeout_s: float = 12.0) -> dict[str, object]:
+    """Verify an ATS source via an actual public API request."""
+    import httpx
+
+    provider = provider.lower()
+    if provider == "greenhouse":
+        url = f"https://boards-api.greenhouse.io/v1/boards/{board_identifier}/jobs"
+        try:
+            with httpx.Client(timeout=timeout_s, follow_redirects=False) as client:
+                resp = client.get(url)
+                if resp.status_code == 200:
+                    jobs = resp.json().get("jobs", [])
+                    return {"status": "verified", "count": len(jobs), "notes": f"Public Greenhouse board verified with {len(jobs)} vacancies"}
+                elif resp.status_code == 404:
+                    return {"status": "invalid", "count": 0, "notes": "Greenhouse board not found (404)"}
+                else:
+                    return {"status": "temporary_unavailable", "count": 0, "notes": f"HTTP {resp.status_code}"}
+        except Exception as exc:
+            return {"status": "temporary_unavailable", "count": 0, "notes": str(exc)[:250]}
+
+    elif provider == "lever":
+        url = f"https://api.lever.co/v0/postings/{board_identifier}?mode=json"
+        try:
+            with httpx.Client(timeout=timeout_s, follow_redirects=False) as client:
+                resp = client.get(url)
+                if resp.status_code == 200:
+                    jobs = resp.json()
+                    count = len(jobs) if isinstance(jobs, list) else 0
+                    return {"status": "verified", "count": count, "notes": f"Public Lever board verified with {count} vacancies"}
+                elif resp.status_code == 404:
+                    return {"status": "invalid", "count": 0, "notes": "Lever board not found (404)"}
+                else:
+                    return {"status": "temporary_unavailable", "count": 0, "notes": f"HTTP {resp.status_code}"}
+        except Exception as exc:
+            return {"status": "temporary_unavailable", "count": 0, "notes": str(exc)[:250]}
+
+    elif provider == "ashby":
+        url = f"https://api.ashbyhq.com/posting-api/job-board/{board_identifier}"
+        try:
+            with httpx.Client(timeout=timeout_s, follow_redirects=False) as client:
+                resp = client.get(url)
+                if resp.status_code == 200:
+                    jobs = resp.json().get("jobs", [])
+                    return {"status": "verified", "count": len(jobs), "notes": f"Public Ashby board verified with {len(jobs)} vacancies"}
+                elif resp.status_code == 404:
+                    return {"status": "invalid", "count": 0, "notes": "Ashby board not found (404)"}
+                else:
+                    return {"status": "temporary_unavailable", "count": 0, "notes": f"HTTP {resp.status_code}"}
+        except Exception as exc:
+            return {"status": "temporary_unavailable", "count": 0, "notes": str(exc)[:250]}
+
+    elif provider == "manual_watchlist":
+        return {"status": "manual_only", "count": 0, "notes": "Manual watchlist company (requires direct portal checking)"}
+
+    return {"status": "unverified", "count": 0, "notes": f"Unsupported provider {provider}"}

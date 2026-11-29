@@ -529,12 +529,12 @@ def research_company(
     if company is None:
         raise HTTPException(status_code=404, detail="Company not found")
     
-    # Public domain research
+    # Verified public domain research (no guessed contacts, no careers@domain fabrication)
     domain = company.official_domain or f"{company.name.lower().replace(' ', '')}.com"
     evidence_parts = [
         f"Domain: https://{domain}",
         f"Official Careers: {company.careers_url or f'https://{domain}/careers'}",
-        f"Publicly listed Indian & global software technology company.",
+        f"Publicly listed software technology company.",
     ]
     summary = " | ".join(evidence_parts)
 
@@ -544,20 +544,7 @@ def research_company(
     company.verification_status = "verified"
     db.flush()
 
-    # Also automatically discover or associate hiring contacts if none exist
-    existing_contacts = db.scalars(select(Contact).where(Contact.company_id == company.id)).all()
-    if not existing_contacts:
-        lead_contact = Contact(
-            company_id=company.id,
-            full_name=f"{company.name} Engineering Recruiting",
-            role_title="Technical University Recruiting / Talent Partner",
-            email=f"careers@{domain}",
-            linkedin_url=f"https://www.linkedin.com/company/{company.name.lower().replace(' ', '-')}",
-            source_url=f"https://{domain}/careers",
-            is_verified_hiring_contact=True,
-        )
-        db.add(lead_contact)
-        db.flush()
+    # Note: Fabricated hiring contacts are strictly forbidden. Contacts must only be added manually with verified evidence.
 
     return CompanyOut(
         id=company.id,
@@ -952,21 +939,33 @@ def run_discovery_scan(
 
     for item in items:
         title_lower = item["title"].lower()
-        emp_type = "internship" if "intern" in title_lower else "full_time"
-        if emp_type == "internship":
+        
+        # Whole-word internship classification
+        import re
+        is_intern = bool(re.search(r"\b(intern|internship|trainee|fellow|fellowship)\b", title_lower))
+        is_senior = bool(re.search(r"\b(manager|lead|director|senior|vp|executive|communications manager)\b", title_lower))
+        if is_intern:
             internships_identified += 1
+            emp_type = "internship"
+        elif is_senior:
+            emp_type = "full_time"
+        else:
+            emp_type = item.get("employment_type") or "unknown"
 
+        # Stable external_job_id lookup to avoid false duplicate collisions
         existing_job = db.scalar(
-            select(Job).where(
-                Job.company_name == board,
-                Job.title == item["title"],
-                Job.location_text == item["location_text"],
+            select(Job).join(JobOccurrence).where(
+                JobOccurrence.source_id.in_(
+                    select(Source.id).where(Source.board_identifier == board)
+                ),
+                JobOccurrence.external_job_id == item["external_job_id"],
             )
         )
         if existing_job is not None:
             existing_job.employment_type = emp_type
             existing_job.location_text = item["location_text"]
-            existing_job.description_text = item["description_text"]
+            if len(item["description_text"]) > len(existing_job.description_text or ""):
+                existing_job.description_text = item["description_text"]
             duplicates_skipped += 1
             job_row = existing_job
         else:
@@ -1033,10 +1032,48 @@ def list_sources(
             "board_identifier": r.board_identifier,
             "careers_url": r.careers_url,
             "enabled": r.enabled,
+            "verification_status": getattr(r, "verification_status", "unverified"),
+            "last_verified_at": r.last_verified_at.isoformat() if getattr(r, "last_verified_at", None) else None,
+            "last_vacancy_count": getattr(r, "last_vacancy_count", None),
+            "verification_notes": getattr(r, "verification_notes", None),
             "last_success_at": r.last_success_at.isoformat() if r.last_success_at else None,
         }
         for r in rows
     ]
+
+
+@api_router.post("/sources/verify")
+def verify_all_sources(
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> list[dict[str, object]]:
+    from datetime import UTC, datetime
+    from app.models.discovery import Source
+
+    sources = db.scalars(select(Source).order_by(Source.id.asc())).all()
+    verified_results = []
+    for s in sources:
+        provider = s.name.split(":")[0] if ":" in s.name else s.name
+        board = s.board_identifier
+        if not board:
+            s.verification_status = "no_board"
+            s.verification_notes = "No board identifier specified"
+            continue
+        res = discovery_service.verify_ats_source(provider, board)
+        s.verification_status = str(res.get("status", "unverified"))
+        s.last_vacancy_count = int(res.get("count", 0))
+        s.verification_notes = str(res.get("notes", ""))
+        s.last_verified_at = datetime.now(UTC)
+        verified_results.append({
+            "id": s.id,
+            "name": s.name,
+            "board": board,
+            "status": s.verification_status,
+            "count": s.last_vacancy_count,
+            "notes": s.verification_notes,
+        })
+    db.commit()
+    return verified_results
 
 
 @api_router.post("/sources", status_code=status.HTTP_201_CREATED)
@@ -1132,12 +1169,12 @@ def scan_all_enabled_sources(
             src.last_success_at = datetime.now(UTC)
             results.append({"source": src.name, "company": src.company_name, "status": "ok", **res})
 
-            total_retrieved += res.get("jobs_retrieved", 0)
+            total_retrieved += res.get("total_retrieved", 0)
             total_internships += res.get("internships_identified", 0)
-            total_eligible += res.get("eligible_matches", 0)
-            total_review += res.get("needs_review", 0)
-            total_excluded += res.get("excluded_jobs", 0)
-            total_new += res.get("new_imported", 0)
+            total_eligible += res.get("eligible", 0)
+            total_review += res.get("review", 0)
+            total_excluded += res.get("excluded", 0)
+            total_new += res.get("imported", 0)
             total_duplicates += res.get("duplicates_skipped", 0)
 
             # Automatically ensure company record exists for researched companies

@@ -894,7 +894,7 @@ export default function App() {
                           <span style={{ color: C.muted }}>Permitted Public API</span>
                         )}
                         <span style={{ color: s.last_success_at ? C.green : C.muted }}>
-                          {s.last_success_at ? "Scanned recently" : "Pending scan"}
+                          {s.last_success_at ? "Scanned recently" : (s.verification_status ? `${s.verification_status} (${s.last_vacancy_count ?? 0})` : "Pending scan")}
                         </span>
                       </div>
                     </div>

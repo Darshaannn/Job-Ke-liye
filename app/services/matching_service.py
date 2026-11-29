@@ -97,26 +97,28 @@ def evaluate_eligibility(
 
     # Whole-word regex patterns (prevents "Internal Communications" matching "intern")
     intern_pattern = r"\b(intern|internship|interns|trainee|fellow|fellowship)\b"
-    is_intern = (
-        emp_type in {"internship", "intern", "trainee", "fellowship"}
-        or bool(re.search(intern_pattern, title_lower))
-        or bool(re.search(r"\b(internship|student trainee|fellowship)\b", desc_lower))
-    )
-
+    # Title regex is the ground truth for internship vs non-internship
+    has_intern_in_title = bool(re.search(intern_pattern, title_lower))
+    
     # Whole-word regex for senior/executive/management/sales non-internships
     senior_pattern = r"\b(manager|lead|director|senior|sr|sr\.|vp|vice president|head|executive|account executive|sales manager|communications manager)\b"
-    is_senior_or_ft = (
-        emp_type in {"full_time", "full-time", "permanent"}
-        or bool(re.search(senior_pattern, title_lower))
-    )
+    has_senior_in_title = bool(re.search(senior_pattern, title_lower))
 
-    if is_senior_or_ft and not is_intern:
+    # A title like "Engineering Manager - Internal Systems" has senior in title and does NOT have intern in title
+    if has_senior_in_title and not has_intern_in_title:
         exclusions.append(f"Confirmed senior/full-time role or non-internship position ('{job.title}')")
-    elif not is_intern:
-        if emp_type in {"contract", "part_time", "temporary"}:
-            unknowns.append(f"Employment type '{job.employment_type}' may be relevant contract/internship; manual review required")
-        else:
-            exclusions.append(f"Employment type '{job.employment_type}' is not recognized as internship")
+        is_intern = False
+    else:
+        is_intern = (
+            has_intern_in_title
+            or emp_type in {"internship", "intern", "trainee", "fellowship"}
+            or bool(re.search(r"\b(internship|student trainee|fellowship)\b", desc_lower))
+        )
+        if not is_intern:
+            if emp_type in {"contract", "part_time", "temporary"}:
+                unknowns.append(f"Employment type '{job.employment_type}' may be relevant contract/internship; manual review required")
+            else:
+                exclusions.append(f"Employment type '{job.employment_type}' is not recognized as internship")
 
     # 2. Target domain / role check (if target_roles configured)
     if target_roles:
@@ -144,13 +146,18 @@ def evaluate_eligibility(
     loc = (job.location_text or "").lower()
     scope = (job.remote_scope or "").lower()
 
-    # Confirmed incompatible regions (e.g. US only, Americas only, Europe only, UK only)
+    # Confirmed incompatible regions (e.g. US, Americas, Europe, UK, Canada, Ireland, specific US/EU cities and states)
     incompatible_geo = [
         "united states", "usa", "us only", "north america", "san francisco", "new york",
         "europe", "uk only", "emea only", "germany", "france", "canada", "australia",
-        "london", "california", "texas", "washington", "austin", "seattle"
+        "london", "california", "texas", "washington", "austin", "seattle", "dublin", "ireland", "toronto",
+        "austin, tx", "lisbon", "lisbon, pt", "london, uk", "barcelona", "bucharest", "belgrade", "vienna", "austria",
+        "honolulu, hi", "palo alto, ca", "palo alto", "denver, co", "denver", "chicago, il", "chicago",
+        "foster city, ca", "foster city", "uk", "luxembourg", "doha", "qatar", "seoul", "singapore"
     ]
-    confirmed_incompatible = any(re.search(r"\b" + re.escape(geo) + r"\b", loc) for geo in incompatible_geo)
+    # Check title as well for geographic markers (e.g. "Software Engineer Intern (2027) - Austin, TX")
+    full_loc_context = f"{loc} {title_lower}"
+    confirmed_incompatible = any(re.search(r"\b" + re.escape(geo) + r"\b", full_loc_context) for geo in incompatible_geo)
 
     confirmed_india = (
         any(re.search(r"\b" + re.escape(ind) + r"\b", loc) for ind in ["india", "mumbai", "bengaluru", "bangalore", "delhi", "hyderabad", "pune", "gurugram", "noida", "chennai"])

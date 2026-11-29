@@ -53,11 +53,18 @@ class GroqAIProvider(AIProvider):
         if not self.api_key:
             return self._fallback.generate_draft(job, ctx)
 
-        facts_text = "\n".join(f"- [{fid}] {k}: {v}" for fid, k, v in ctx.verified_facts[:5])
+        facts_text = "\n".join(f"- [{fid}] {k}: {v}" for fid, k, v in ctx.verified_facts[:8])
+        job_desc = (job.description_text or "")[:1200]
         prompt = (
-            f"Write a concise, truthful internship cover note for {ctx.job_title} at {ctx.company_name}.\n"
-            f"Use ONLY these verified facts:\n{facts_text}\n"
-            "Do not invent skills, dates, or metrics."
+            f"You are drafting an honest internship cover note for a student candidate.\n"
+            f"Target Position: {ctx.job_title} at {ctx.company_name}\n"
+            f"Job Description Excerpt: {job_desc}\n\n"
+            f"Use ONLY these verified candidate facts:\n{facts_text}\n\n"
+            "Strict Instructions:\n"
+            "- Tone: Professional, sincere, concise (150-250 words).\n"
+            "- Explicitly mention candidate skills that match the job description.\n"
+            "- Absolutely DO NOT hallucinate experience, degrees, projects, or achievements not in the verified facts.\n"
+            "- Return only the cover letter text, no preamble or sign-off placeholders."
         )
         try:
             with httpx.Client(timeout=self.timeout_s, follow_redirects=False) as client:
@@ -68,30 +75,38 @@ class GroqAIProvider(AIProvider):
                         "model": self.model,
                         "messages": [{"role": "user", "content": prompt}],
                         "max_completion_tokens": 1024,
-                        "reasoning_effort": "low",
                         "temperature": 0.2,
                         "stream": False,
                     },
                 )
                 if resp.status_code == 429:
                     res = self._fallback.generate_draft(job, ctx)
-                    res.warnings.append("Groq free-tier quota exhausted (429); fell back to template.")
+                    res.warnings.append("Groq free-tier rate limit (429); fell back to deterministic template.")
+                    res.model_id = "template_fallback_due_to_quota"
                     return res
                 resp.raise_for_status()
-                text = resp.json()["choices"][0]["message"]["content"]
+                data = resp.json()
+                text = (data.get("choices", [{}])[0].get("message", {}).get("content") or "").strip()
+                if not text or len(text) < 50:
+                    res = self._fallback.generate_draft(job, ctx)
+                    res.warnings.append("Groq returned empty or truncated response; fell back to template.")
+                    res.model_id = "template_fallback_empty_groq"
+                    return res
+
                 return DraftResult(
                     cover_letter=text[:4000],
                     cited_fact_ids=[fid for fid, _, _ in ctx.verified_facts],
                     unknown_questions=["Confirm stipend/compensation expectations"]
                     if job.stipend_min is None
                     else [],
-                    warnings=["Generated via Groq Cloud; human review required."],
-                    model_id=self.model,
-                    prompt_version="groq_v1",
+                    warnings=["Generated via Groq Cloud; human review required before submission."],
+                    model_id=f"groq:{self.model}",
+                    prompt_version="groq_v2_honest",
                 )
-        except Exception:
+        except Exception as exc:
             res = self._fallback.generate_draft(job, ctx)
-            res.warnings.append("Groq unavailable; fell back to deterministic template.")
+            res.warnings.append(f"Groq API error ({type(exc).__name__}); fell back to deterministic template.")
+            res.model_id = "template_fallback_api_error"
             return res
 
 

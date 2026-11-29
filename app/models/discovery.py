@@ -18,6 +18,10 @@ class Source(Base):
     careers_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     company_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
     last_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    verification_status: Mapped[str] = mapped_column(String(64), nullable=False, default="unverified")
+    last_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_vacancy_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    verification_notes: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
 
 class JobOccurrence(Base):

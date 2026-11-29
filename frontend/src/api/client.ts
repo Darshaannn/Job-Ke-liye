@@ -89,6 +89,10 @@ export interface SourceItem {
   board_identifier: string;
   careers_url?: string | null;
   enabled: boolean;
+  verification_status?: string;
+  last_verified_at?: string | null;
+  last_vacancy_count?: number | null;
+  verification_notes?: string | null;
   last_success_at: string | null;
 }
 
@@ -371,6 +375,10 @@ export function updatePreferences(payload: PreferencesData): Promise<Preferences
 
 export function fetchSources(): Promise<SourceItem[]> {
   return apiFetch<SourceItem[]>("/api/v1/sources");
+}
+
+export function verifyAllSources(): Promise<Array<{ id: number; name: string; board: string; status: string; count: number; notes: string }>> {
+  return apiFetch("/api/v1/sources/verify", { method: "POST" });
 }
 
 export function upsertSource(payload: {
