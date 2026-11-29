@@ -451,6 +451,7 @@ def dashboard_summary(
     from app.models.matching import Job
     from app.models.preparation import ActionPackage
     from app.models.application import ApplicationAttempt
+    from app.models.tracking import ApplicationRecord, FollowUpReminder
 
     # Exclude synthetic test provenance from real dashboard matches and statistics
     test_job_subquery = select(JobOccurrence.job_id).where(
@@ -492,9 +493,33 @@ def dashboard_summary(
             ActionPackage.job_id.not_in(test_job_subquery)
         )
     ) or 0
-    submitted_count = db.scalar(
-        select(func.count(ApplicationAttempt.id)).where(
-            ApplicationAttempt.status == "confirmed"
+    user_reported_apps = db.scalar(
+        select(func.count(ApplicationRecord.id)).where(
+            ApplicationRecord.status == "Applied - user reported",
+            ApplicationRecord.job_id.not_in(test_job_subquery),
+        )
+    ) or 0
+    confirmed_apps = db.scalar(
+        select(func.count(ApplicationRecord.id)).where(
+            ApplicationRecord.status == "Independently confirmed application",
+            ApplicationRecord.job_id.not_in(test_job_subquery),
+        )
+    ) or 0
+    interviews_count = db.scalar(
+        select(func.count(ApplicationRecord.id)).where(
+            ApplicationRecord.status == "Interview",
+            ApplicationRecord.job_id.not_in(test_job_subquery),
+        )
+    ) or 0
+    responses_count = db.scalar(
+        select(func.count(ApplicationRecord.id)).where(
+            ApplicationRecord.status.in_(["Response received", "Assessment", "Interview", "Offer"]),
+            ApplicationRecord.job_id.not_in(test_job_subquery),
+        )
+    ) or 0
+    upcoming_followups = db.scalar(
+        select(func.count(FollowUpReminder.id)).where(
+            FollowUpReminder.status == "pending",
         )
     ) or 0
 
@@ -509,7 +534,12 @@ def dashboard_summary(
             "internships": internships_count,
             "approved": approved_count,
             "packages_prepared": packages_count,
-            "submitted": submitted_count,
+            "submitted": user_reported_apps + confirmed_apps,
+            "user_reported_applications": user_reported_apps,
+            "confirmed_applications": confirmed_apps,
+            "responses": responses_count,
+            "interviews": interviews_count,
+            "upcoming_followups": upcoming_followups,
         },
         "controls": controls.model_dump(),
         "latest_event_id": latest_event_id,
@@ -918,12 +948,14 @@ def list_tracker_items(
     _session: str = Depends(require_session),
     db: Session = Depends(get_db),
 ) -> list[dict[str, object]]:
-    """Return consolidated tracker items: approved matches, packages, attempts, notes."""
+    """Return consolidated tracker items backed by ApplicationRecord and status history."""
     from app.models.preparation import ActionPackage
     from app.models.application import ApplicationAttempt
     from app.models.outreach import OutreachDraft, Company
+    from app.models.tracking import ApplicationRecord, ApplicationStatusHistory, ApplicationStatus
+    from app.services import tracking_service
 
-    # 1. Fetch all approved matches
+    # Fetch all approved matches
     approved_matches = db.execute(
         select(Match, Job)
         .join(Job, Match.job_id == Job.id)
@@ -933,49 +965,62 @@ def list_tracker_items(
 
     items = []
     for match, job in approved_matches:
+        # Get or create proper ApplicationRecord
+        rec = tracking_service.get_or_create_application_record(db, job_id=job.id, match_id=match.id)
+
         # Check if package exists
         pkg = db.scalar(
             select(ActionPackage).where(ActionPackage.job_id == job.id).order_by(ActionPackage.id.desc()).limit(1)
         )
-        # Check if application attempt exists
-        attempt = None
-        if pkg:
-            attempt = db.scalar(
-                select(ApplicationAttempt).where(ApplicationAttempt.package_id == pkg.id).order_by(ApplicationAttempt.id.desc()).limit(1)
-            )
+        if pkg and rec.preparation_status == "none":
+            rec.preparation_status = pkg.status
+
         # Check company outreach
         comp = db.scalar(select(Company).where(Company.name == job.company_name).limit(1))
         outreach = None
         if comp:
             outreach = db.scalar(select(OutreachDraft).where(OutreachDraft.company_id == comp.id).order_by(OutreachDraft.id.desc()).limit(1))
+            if outreach:
+                rec.outreach_status = outreach.status
 
-        # Determine consolidated tracking status
-        if attempt:
-            if attempt.status == "confirmed":
-                status = "Applied manually — user reported" if attempt.proof_kind == "user_reported" else "Independently confirmed application"
-            else:
-                status = "Ready for application"
-        elif pkg:
-            status = "Preparing" if pkg.status == "preparing" else "Ready for application"
-        else:
-            status = "Shortlisted"
+        db.flush()
 
-        outreach_status = outreach.status if outreach else "none"
+        # Fetch status history
+        histories = db.scalars(
+            select(ApplicationStatusHistory)
+            .where(ApplicationStatusHistory.application_record_id == rec.id)
+            .order_by(ApplicationStatusHistory.created_at.asc())
+        ).all()
 
         items.append(
             {
+                "id": rec.id,
                 "match_id": match.id,
                 "job_id": job.id,
                 "company_name": job.company_name,
                 "job_title": job.title,
-                "status": match.decision_notes or status,
-                "standard_status": status,
-                "outreach_status": outreach_status,
+                "status": rec.status,
+                "standard_status": rec.status,
+                "candidate_decision": rec.candidate_decision,
+                "preparation_status": rec.preparation_status,
+                "outreach_status": rec.outreach_status,
+                "confirmation_evidence": rec.confirmation_evidence or "",
+                "notes": rec.notes or "",
                 "package_id": pkg.id if pkg else None,
-                "attempt_id": attempt.id if attempt else None,
                 "decided_at": match.decided_at.isoformat() if match.decided_at else None,
-                "notes": match.decision_notes or "",
-                "updated_at": match.updated_at.isoformat() if match.updated_at else None,
+                "updated_at": rec.updated_at.isoformat() if rec.updated_at else None,
+                "history": [
+                    {
+                        "id": h.id,
+                        "from_status": h.from_status,
+                        "to_status": h.to_status,
+                        "actor": h.actor,
+                        "reason": h.reason,
+                        "evidence": h.evidence,
+                        "created_at": h.created_at.isoformat(),
+                    }
+                    for h in histories
+                ],
             }
         )
     return items
@@ -988,17 +1033,162 @@ def update_tracker_item_status(
     _session: str = Depends(require_session),
     db: Session = Depends(get_db),
 ) -> dict[str, object]:
+    from app.services import tracking_service
+    from app.models.tracking import ApplicationRecord
+
     match = db.get(Match, match_id)
     if match is None:
         raise HTTPException(status_code=404, detail="Match not found")
-    status = payload.get("status", "")
+
+    rec = tracking_service.get_or_create_application_record(db, job_id=match.job_id, match_id=match.id)
+    to_status = payload.get("status", "")
     notes = payload.get("notes")
-    if status:
-        match.decision_notes = status if not notes else f"{status}: {notes}"
-    elif notes:
+    evidence = payload.get("evidence")
+
+    try:
+        updated_rec = tracking_service.update_application_status(
+            db=db,
+            record_id=rec.id,
+            to_status=to_status,
+            notes=notes,
+            evidence=evidence,
+            actor="user",
+        )
         match.decision_notes = notes
-    db.flush()
-    return {"match_id": match.id, "status": match.decision_notes}
+        db.commit()
+        return {
+            "record_id": updated_rec.id,
+            "match_id": match.id,
+            "status": updated_rec.status,
+            "notes": updated_rec.notes,
+            "evidence": updated_rec.confirmation_evidence,
+        }
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@api_router.get("/reminders", response_model=list[dict[str, object]])
+def list_reminders(
+    status: str | None = None,
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> list[dict[str, object]]:
+    from app.services import tracking_service
+    from app.models.outreach import Company
+    from app.models.tracking import ApplicationRecord
+    from app.models.matching import Job
+
+    reminders = tracking_service.list_follow_up_reminders(db, status=status)
+    results = []
+    for r in reminders:
+        comp_name = None
+        if r.company_id:
+            c = db.get(Company, r.company_id)
+            comp_name = c.name if c else None
+        elif r.application_record_id:
+            app_rec = db.get(ApplicationRecord, r.application_record_id)
+            if app_rec:
+                job = db.get(Job, app_rec.job_id)
+                comp_name = job.company_name if job else None
+
+        results.append(
+            {
+                "id": r.id,
+                "due_at": r.due_at.isoformat(),
+                "reason": r.reason,
+                "status": r.status,
+                "notes": r.notes or "",
+                "company_id": r.company_id,
+                "company_name": comp_name,
+                "application_record_id": r.application_record_id,
+                "created_at": r.created_at.isoformat(),
+            }
+        )
+    return results
+
+
+@api_router.post("/reminders", status_code=status.HTTP_201_CREATED)
+def create_reminder(
+    payload: dict,
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    from app.services import tracking_service
+
+    due_at_str = payload.get("due_at")
+    if not due_at_str:
+        raise HTTPException(status_code=400, detail="due_at is required")
+    try:
+        due_at = datetime.fromisoformat(due_at_str)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Invalid ISO due_at datetime") from exc
+
+    rem = tracking_service.create_follow_up_reminder(
+        db=db,
+        due_at=due_at,
+        reason=payload.get("reason", "Follow-up"),
+        application_record_id=payload.get("application_record_id"),
+        company_id=payload.get("company_id"),
+        notes=payload.get("notes"),
+    )
+    db.commit()
+    return {"id": rem.id, "status": rem.status, "reason": rem.reason}
+
+
+@api_router.put("/reminders/{reminder_id}/status")
+def update_reminder(
+    reminder_id: int,
+    payload: dict,
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    from app.services import tracking_service
+
+    status_val = payload.get("status", "completed")
+    notes = payload.get("notes")
+    try:
+        rem = tracking_service.update_reminder_status(db, reminder_id, status=status_val, notes=notes)
+        db.commit()
+        return {"id": rem.id, "status": rem.status}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@api_router.get("/scheduler/settings")
+def get_scheduler_settings(
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    from app.models.foundation import SystemSetting
+
+    enabled_row = db.scalar(select(SystemSetting).where(SystemSetting.key == "scheduled_discovery_enabled"))
+    freq_row = db.scalar(select(SystemSetting).where(SystemSetting.key == "scheduled_discovery_frequency"))
+    time_row = db.scalar(select(SystemSetting).where(SystemSetting.key == "scheduled_discovery_time"))
+    last_run_row = db.scalar(select(SystemSetting).where(SystemSetting.key == "last_scheduled_discovery_at"))
+
+    return {
+        "enabled": bool(enabled_row.value_bool) if enabled_row else False,
+        "frequency": freq_row.value_text if freq_row and freq_row.value_text else "daily",
+        "preferred_time": time_row.value_text if time_row and time_row.value_text else "09:00",
+        "last_run_at": last_run_row.value_text if last_run_row else None,
+        "timezone": "Asia/Kolkata",
+    }
+
+
+@api_router.put("/scheduler/settings")
+def update_scheduler_settings(
+    payload: dict,
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    if "enabled" in payload:
+        profile_service.set_control(db, "scheduled_discovery_enabled", bool(payload["enabled"]))
+    if "frequency" in payload:
+        profile_service.set_control(db, "scheduled_discovery_frequency", str(payload["frequency"]))
+    if "preferred_time" in payload:
+        profile_service.set_control(db, "scheduled_discovery_time", str(payload["preferred_time"]))
+    db.commit()
+    return {"status": "updated"}
 
 
 @api_router.get("/analytics/summary", response_model=analytics_service.AnalyticsSummaryOut)

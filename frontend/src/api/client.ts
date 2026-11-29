@@ -14,6 +14,11 @@ export interface DashboardSummary {
     approved?: number;
     packages_prepared?: number;
     submitted?: number;
+    user_reported_applications?: number;
+    confirmed_applications?: number;
+    responses?: number;
+    interviews?: number;
+    upcoming_followups?: number;
   };
   controls: ControlsState;
   latest_event_id: number;
@@ -178,19 +183,53 @@ export interface OutreachDraftData {
   created_at: string;
 }
 
+export interface ApplicationStatusHistoryItem {
+  id: number;
+  from_status: string | null;
+  to_status: string;
+  actor: string;
+  reason: string | null;
+  evidence: string | null;
+  created_at: string;
+}
+
 export interface TrackerItemData {
+  id?: number;
   match_id: number;
   job_id: number;
   company_name: string;
   job_title: string;
   status: string;
   standard_status: string;
-  outreach_status: string;
-  package_id: number | null;
-  attempt_id: number | null;
-  decided_at: string | null;
+  candidate_decision?: string;
+  preparation_status?: string;
+  outreach_status?: string;
+  confirmation_evidence?: string;
   notes: string;
+  package_id: number | null;
+  decided_at: string | null;
   updated_at: string | null;
+  history?: ApplicationStatusHistoryItem[];
+}
+
+export interface FollowUpReminderData {
+  id: number;
+  due_at: string;
+  reason: string;
+  status: "pending" | "completed" | "dismissed";
+  notes: string;
+  company_id: number | null;
+  company_name: string | null;
+  application_record_id: number | null;
+  created_at: string;
+}
+
+export interface SchedulerSettingsData {
+  enabled: boolean;
+  frequency: string;
+  preferred_time: string;
+  last_run_at: string | null;
+  timezone: string;
 }
 
 let csrfToken = "";
@@ -636,10 +675,51 @@ export function fetchTrackerItems(): Promise<TrackerItemData[]> {
 export function updateTrackerStatus(
   matchId: number,
   status: string,
-  notes?: string
-): Promise<{ match_id: number; status: string }> {
+  notes?: string,
+  evidence?: string
+): Promise<{ record_id?: number; match_id: number; status: string }> {
   return apiFetch(`/api/v1/tracker/items/${matchId}/status`, {
     method: "PUT",
+    body: JSON.stringify({ status, notes, evidence }),
+  });
+}
+
+export function fetchReminders(status?: string): Promise<FollowUpReminderData[]> {
+  const qs = status ? `?status=${status}` : "";
+  return apiFetch<FollowUpReminderData[]>(`/api/v1/reminders${qs}`);
+}
+
+export function createReminder(payload: {
+  due_at: string;
+  reason: string;
+  application_record_id?: number;
+  company_id?: number;
+  notes?: string;
+}): Promise<{ id: number; status: string; reason: string }> {
+  return apiFetch("/api/v1/reminders", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateReminderStatus(
+  reminderId: number,
+  status: "pending" | "completed" | "dismissed",
+  notes?: string
+): Promise<{ id: number; status: string }> {
+  return apiFetch(`/api/v1/reminders/${reminderId}/status`, {
+    method: "PUT",
     body: JSON.stringify({ status, notes }),
+  });
+}
+
+export function fetchSchedulerSettings(): Promise<SchedulerSettingsData> {
+  return apiFetch<SchedulerSettingsData>("/api/v1/scheduler/settings");
+}
+
+export function updateSchedulerSettings(payload: Partial<SchedulerSettingsData>): Promise<{ status: string }> {
+  return apiFetch("/api/v1/scheduler/settings", {
+    method: "PUT",
+    body: JSON.stringify(payload),
   });
 }

@@ -422,29 +422,70 @@ def import_manual_job(db: Session, payload: ManualJobImport) -> JobOut:
 
 
 def enqueue_task(db: Session, task_type: str, payload_json: str = "{}") -> Task:
-    task = Task(task_type=task_type, payload_json=payload_json, status="pending")
+    task = Task(
+        task_type=task_type,
+        payload_json=payload_json,
+        status="pending",
+        retry_count=0,
+        max_retries=3,
+    )
     db.add(task)
     db.flush()
     return task
 
 
-def claim_next_task(db: Session, lease_seconds: int = 60) -> Task | None:
+def claim_next_task(db: Session, worker_token: str = "worker-default", lease_seconds: int = 120) -> Task | None:
+    """Claim a pending or expired task atomically with transactional locking and lease tracking."""
+    now = datetime.now(UTC)
+    stmt = (
+        select(Task)
+        .where(
+            (Task.status == "pending")
+            | (
+                (Task.status == "running")
+                & (Task.lease_expires_at.is_not(None))
+                & (Task.lease_expires_at < now)
+                & (Task.retry_count < Task.max_retries)
+            )
+        )
+        .order_by(Task.id.asc())
+        .with_for_update(skip_locked=True)
+        .limit(1)
+    )
+    task = db.scalar(stmt)
+    if task is None:
+        return None
+
+    if task.status == "running":
+        # Increment retry count on recovery from expired lease
+        task.retry_count += 1
+
+    task.status = "running"
+    task.owner_token = worker_token
+    task.heartbeat_at = now
+    task.lease_expires_at = now + timedelta(seconds=lease_seconds)
+    db.flush()
+    return task
+
+
+def renew_task_lease(db: Session, task_id: int, worker_token: str, extension_seconds: int = 120) -> bool:
+    """Safe lease renewal with heartbeat update."""
     now = datetime.now(UTC)
     task = db.scalar(
         select(Task)
         .where(
-            (Task.status == "pending")
-            | ((Task.status == "running") & (Task.lease_expires_at < now))
+            Task.id == task_id,
+            Task.owner_token == worker_token,
+            Task.status == "running",
         )
-        .order_by(Task.id.asc())
-        .limit(1)
+        .with_for_update()
     )
-    if task is None:
-        return None
-    task.status = "running"
-    task.lease_expires_at = now + timedelta(seconds=lease_seconds)
+    if not task:
+        return False
+    task.heartbeat_at = now
+    task.lease_expires_at = now + timedelta(seconds=extension_seconds)
     db.flush()
-    return task
+    return True
 
 
 def fetch_greenhouse_board(board_token: str, timeout_s: float = 12.0) -> list[dict[str, str]]:

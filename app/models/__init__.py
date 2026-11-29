@@ -6,6 +6,7 @@ from app.models.foundation import AuditEvent, Preference, Profile, ProfileFact, 
 from app.models.matching import Job, Match
 from app.models.outreach import Company, Contact, OutreachDraft
 from app.models.preparation import ActionPackage, AnswerBankEntry, Approval, ResumeVersion
+from app.models.tracking import ApplicationRecord, ApplicationStatusHistory, FollowUpReminder
 
 __all__ = [
     "Profile",
@@ -29,4 +30,7 @@ __all__ = [
     "Source",
     "JobOccurrence",
     "Task",
+    "ApplicationRecord",
+    "ApplicationStatusHistory",
+    "FollowUpReminder",
 ]

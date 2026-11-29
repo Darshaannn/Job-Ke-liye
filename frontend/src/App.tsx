@@ -70,6 +70,12 @@ import {
   fetchProfile,
   fetchSources,
   fetchTrackerItems,
+  fetchReminders,
+  updateReminderStatus,
+  fetchSchedulerSettings,
+  updateSchedulerSettings,
+  FollowUpReminderData,
+  SchedulerSettingsData,
   importManualJob,
   initSession,
   parseResumeFile,
@@ -197,6 +203,9 @@ export default function App() {
 
   // Tracker state
   const [trackerFilter, setTrackerFilter] = useState<string>("all");
+  const [reminders, setReminders] = useState<FollowUpReminderData[]>([]);
+  const [schedulerSettings, setSchedulerSettings] = useState<SchedulerSettingsData | null>(null);
+  const [schedulerMsg, setSchedulerMsg] = useState<string | null>(null);
 
   // Global state
   const [events, setEvents] = useState<string[]>([]);
@@ -261,7 +270,7 @@ export default function App() {
     try {
       const ob = await fetchOnboardingStatus();
       setOnboardingDone(ob.completed);
-      const [s, mRes, p, f, a, pr, src, ai, pkgs, comps, drafts, trk] = await Promise.all([
+      const [s, mRes, p, f, a, pr, src, ai, pkgs, comps, drafts, trk, rems, sched] = await Promise.all([
         fetchDashboardSummary(),
         fetchMatches({ page: 1, page_size: 25 }),
         fetchProfile(),
@@ -274,6 +283,8 @@ export default function App() {
         fetchCompanies(),
         fetchOutreachDrafts(),
         fetchTrackerItems(),
+        fetchReminders(),
+        fetchSchedulerSettings(),
       ]);
       setSummary(s);
       setMatches(mRes.items);
@@ -295,6 +306,8 @@ export default function App() {
       setCompanies(comps);
       setOutreachDrafts(drafts);
       setTrackerItems(trk);
+      setReminders(rems);
+      setSchedulerSettings(sched);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Backend request failed.");
     } finally {
@@ -567,12 +580,42 @@ export default function App() {
   }
 
   // Handler: Update Tracker Status
-  async function handleUpdateTrackerStatus(matchId: number, status: string, notes?: string) {
+  async function handleUpdateTrackerStatus(matchId: number, status: string, notes?: string, evidence?: string) {
+    if (status === "Independently confirmed application" && !evidence) {
+      const enteredEvidence = prompt("Verification Evidence Required: Enter ATS confirmation number, official link, or receipt detail:");
+      if (!enteredEvidence || !enteredEvidence.trim()) {
+        alert("Anti-fabrication check: Cannot mark 'Independently confirmed application' without verification evidence.");
+        return;
+      }
+      evidence = enteredEvidence.trim();
+    }
     try {
-      await updateTrackerStatus(matchId, status, notes);
+      await updateTrackerStatus(matchId, status, notes, evidence);
       await loadAll();
     } catch (err) {
       alert("Failed to update status: " + (err instanceof Error ? err.message : String(err)));
+    }
+  }
+
+  // Handler: Update Reminder Status
+  async function handleUpdateReminderStatus(reminderId: number, status: "pending" | "completed" | "dismissed") {
+    try {
+      await updateReminderStatus(reminderId, status);
+      await loadAll();
+    } catch (err) {
+      alert("Failed to update reminder: " + (err instanceof Error ? err.message : String(err)));
+    }
+  }
+
+  // Handler: Update Scheduler Settings
+  async function handleSaveSchedulerSettings(newSettings: Partial<SchedulerSettingsData>) {
+    setSchedulerMsg("Saving scheduler settings...");
+    try {
+      await updateSchedulerSettings(newSettings);
+      setSchedulerMsg("Scheduler settings updated successfully!");
+      await loadAll();
+    } catch (err) {
+      setSchedulerMsg("Failed to update settings: " + (err instanceof Error ? err.message : String(err)));
     }
   }
 
@@ -2216,28 +2259,42 @@ export default function App() {
                           <td style={{ padding: "14px 16px", fontWeight: 600 }}>{item.company_name}</td>
                           <td style={{ padding: "14px 16px" }}>{item.job_title}</td>
                           <td style={{ padding: "14px 16px" }}>
-                            <span style={{ padding: "4px 8px", borderRadius: 4, backgroundColor: "#6366f122", color: C.indigo, fontWeight: 600, fontSize: 12 }}>
-                              {item.status}
-                            </span>
+                            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                              <span style={{ padding: "4px 8px", borderRadius: 4, backgroundColor: "#6366f122", color: C.indigo, fontWeight: 600, fontSize: 12, width: "fit-content" }}>
+                                {item.status}
+                              </span>
+                              {item.confirmation_evidence && (
+                                <span style={{ fontSize: 11, color: C.green }}>
+                                  Evidence: {item.confirmation_evidence}
+                                </span>
+                              )}
+                              {item.history && item.history.length > 0 && (
+                                <span style={{ fontSize: 10, color: C.muted }}>
+                                  Updated {new Date(item.history[item.history.length - 1].created_at).toLocaleDateString()} by {item.history[item.history.length - 1].actor}
+                                </span>
+                              )}
+                            </div>
                           </td>
                           <td style={{ padding: "14px 16px", color: C.muted }}>{item.outreach_status}</td>
                           <td style={{ padding: "14px 16px" }}>
                             <select
                               value={item.status}
                               onChange={(e) => handleUpdateTrackerStatus(item.match_id, e.target.value)}
-                              style={{ padding: "4px 8px", backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 4, fontSize: 12 }}
+                              style={{ padding: "6px 10px", backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 4, fontSize: 12 }}
                             >
                               <option value="Shortlisted">Shortlisted</option>
                               <option value="Preparing">Preparing</option>
                               <option value="Ready for application">Ready for application</option>
-                              <option value="Applied manually — user reported">Applied manually — user reported</option>
-                              <option value="Independently confirmed application">Independently confirmed application</option>
+                              <option value="Manual handoff">Manual handoff</option>
+                              <option value="Applied - user reported">Applied - user reported</option>
+                              <option value="Independently confirmed application">Independently confirmed application (Evidence required)</option>
                               <option value="Contacted">Contacted</option>
                               <option value="Response received">Response received</option>
                               <option value="Assessment">Assessment</option>
                               <option value="Interview">Interview</option>
-                              <option value="Rejected">Rejected</option>
+                              <option value="Employer rejection">Employer rejection</option>
                               <option value="Offer">Offer</option>
+                              <option value="Closed">Closed</option>
                             </select>
                           </td>
                         </tr>
@@ -2246,6 +2303,48 @@ export default function App() {
                   </table>
                 </div>
               )}
+
+              {/* Follow-up Reminders Section */}
+              <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 20, marginTop: 10 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
+                  <div>
+                    <h3 style={{ fontSize: 16, fontWeight: 700, margin: "0 0 4px 0" }}>Follow-up Reminders ({reminders.length})</h3>
+                    <p style={{ fontSize: 12, color: C.muted, margin: 0 }}>Proactive communication tasks scheduled after user-reported applications.</p>
+                  </div>
+                </div>
+
+                {reminders.length === 0 ? (
+                  <div style={{ fontSize: 13, color: C.muted, padding: 12, backgroundColor: "#09090b", borderRadius: 6 }}>
+                    No follow-up reminders pending. Marking an application as applied automatically schedules a 5-day follow-up.
+                  </div>
+                ) : (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                    {reminders.map((r) => (
+                      <div key={r.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "10px 14px", backgroundColor: "#09090b", borderRadius: 6, border: `1px solid ${C.border}` }}>
+                        <div>
+                          <div style={{ fontWeight: 600, fontSize: 13 }}>{r.reason}</div>
+                          <div style={{ fontSize: 11, color: C.muted, marginTop: 2 }}>
+                            Target: <strong>{r.company_name || "Assigned Company"}</strong> | Due: {new Date(r.due_at).toLocaleDateString()}
+                          </div>
+                        </div>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                          <span style={{ fontSize: 11, padding: "2px 6px", borderRadius: 4, fontWeight: 600, backgroundColor: r.status === "pending" ? "#f59e0b22" : "#22c55e22", color: r.status === "pending" ? C.amber : C.green }}>
+                            {r.status.toUpperCase()}
+                          </span>
+                          {r.status === "pending" && (
+                            <button
+                              onClick={() => handleUpdateReminderStatus(r.id, "completed")}
+                              style={{ padding: "4px 8px", backgroundColor: "#27272a", color: C.text, border: "none", borderRadius: 4, cursor: "pointer", fontSize: 11 }}
+                            >
+                              Mark Done
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
@@ -2692,6 +2791,68 @@ export default function App() {
                     {groqTestMsg && <span style={{ fontSize: 13, color: groqTestMsg.includes("successfully") ? C.green : C.amber }}>{groqTestMsg}</span>}
                   </div>
                 </div>
+              </div>
+
+              {/* Periodic Scheduled Discovery Settings */}
+              <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 24 }}>
+                <h2 style={{ fontSize: 18, fontWeight: 700, margin: "0 0 6px 0" }}>Automated Periodic ATS Discovery</h2>
+                <p style={{ color: C.muted, fontSize: 13, marginBottom: 16 }}>
+                  Configure persistent background discovery scanning across verified company ATS boards (Asia/Kolkata timezone).
+                </p>
+
+                {schedulerSettings && (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                    <label style={{ display: "flex", alignItems: "center", gap: 10, cursor: "pointer", fontSize: 14 }}>
+                      <input
+                        type="checkbox"
+                        checked={schedulerSettings.enabled}
+                        onChange={(e) => {
+                          const updated = { ...schedulerSettings, enabled: e.target.checked };
+                          setSchedulerSettings(updated);
+                          handleSaveSchedulerSettings(updated);
+                        }}
+                        style={{ width: 16, height: 16 }}
+                      />
+                      <span>Enable Scheduled Discovery</span>
+                    </label>
+
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
+                      <div>
+                        <label style={{ fontSize: 12, color: C.muted, display: "block", marginBottom: 4 }}>Scan Frequency</label>
+                        <select
+                          value={schedulerSettings.frequency}
+                          onChange={(e) => {
+                            const updated = { ...schedulerSettings, frequency: e.target.value };
+                            setSchedulerSettings(updated);
+                            handleSaveSchedulerSettings(updated);
+                          }}
+                          style={{ width: "100%", padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6 }}
+                        >
+                          <option value="daily">Daily</option>
+                          <option value="twice_daily">Twice Daily (Every 12 hours)</option>
+                          <option value="hourly">Hourly</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label style={{ fontSize: 12, color: C.muted, display: "block", marginBottom: 4 }}>Timezone / Preferred Scan Time</label>
+                        <input
+                          type="text"
+                          value={`${schedulerSettings.preferred_time} (${schedulerSettings.timezone})`}
+                          disabled
+                          style={{ width: "100%", padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.muted, borderRadius: 6 }}
+                        />
+                      </div>
+                    </div>
+
+                    {schedulerSettings.last_run_at && (
+                      <div style={{ fontSize: 12, color: C.muted }}>
+                        Last scheduled scan: {new Date(schedulerSettings.last_run_at).toLocaleString()}
+                      </div>
+                    )}
+                    {schedulerMsg && <div style={{ fontSize: 12, color: C.green }}>{schedulerMsg}</div>}
+                  </div>
+                )}
               </div>
             </div>
           )}

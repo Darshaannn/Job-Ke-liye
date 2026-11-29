@@ -227,21 +227,31 @@ def execute_discovery_scan_sync(task_id: int) -> dict:
 
 
 async def background_worker_loop():
-    """Background worker loop claiming queued background tasks."""
+    """Background worker loop claiming queued background tasks and checking periodic schedules."""
     logger.info("Background worker loop started.")
     session_factory = get_session_factory()
     loop = asyncio.get_running_loop()
+    worker_token = f"worker-{asyncio.current_task().get_name() if asyncio.current_task() else 'bg'}"
+    last_periodic_check = datetime.now(UTC)
 
     while not _stop_event.is_set():
         try:
+            # 1. Periodic discovery check every ~30 seconds
+            now = datetime.now(UTC)
+            if (now - last_periodic_check).total_seconds() >= 30:
+                last_periodic_check = now
+                with session_factory() as s_db:
+                    check_and_trigger_scheduled_discovery(s_db)
+
+            # 2. Claim next available background task atomically
             with session_factory() as db:
-                task = discovery_service.claim_next_task(db, lease_seconds=300)
+                task = discovery_service.claim_next_task(db, worker_token=worker_token, lease_seconds=300)
                 if task:
                     task_id = task.id
                     task_type = task.task_type
                     db.commit()
 
-                    logger.info("Worker claimed task %s (%s)", task_id, task_type)
+                    logger.info("Worker %s claimed task %s (%s)", worker_token, task_id, task_type)
                     if task_type == "discovery_scan":
                         # Offload to bounded thread pool so FastAPI loop remains responsive
                         await loop.run_in_executor(_executor, execute_discovery_scan_sync, task_id)
@@ -266,6 +276,70 @@ async def background_worker_loop():
         except Exception as e:
             logger.error("Error in background worker loop: %s", e)
             await asyncio.sleep(5)
+
+
+def check_and_trigger_scheduled_discovery(db) -> bool:
+    """Checks whether periodic scheduled discovery is enabled and due."""
+    from app.models.foundation import SystemSetting
+    from zoneinfo import ZoneInfo
+    ist_tz = ZoneInfo("Asia/Kolkata")
+    now_ist = datetime.now(ist_tz)
+
+    enabled_row = db.scalar(select(SystemSetting).where(SystemSetting.key == "scheduled_discovery_enabled"))
+    is_sched_enabled = bool(enabled_row.value_bool) if enabled_row else False
+    if not is_sched_enabled:
+        return False
+
+    freq_row = db.scalar(select(SystemSetting).where(SystemSetting.key == "scheduled_discovery_frequency"))
+    freq = freq_row.value_text if freq_row and freq_row.value_text else "daily"  # daily, twice_daily, hourly
+
+    last_run_row = db.scalar(select(SystemSetting).where(SystemSetting.key == "last_scheduled_discovery_at"))
+    last_run_dt = None
+    if last_run_row and last_run_row.value_text:
+        try:
+            last_run_dt = datetime.fromisoformat(last_run_row.value_text)
+        except Exception:
+            last_run_dt = None
+
+    due = False
+    if not last_run_dt:
+        due = True
+    else:
+        diff_hours = (datetime.now(UTC) - last_run_dt).total_seconds() / 3600.0
+        if freq == "hourly" and diff_hours >= 1.0:
+            due = True
+        elif freq == "twice_daily" and diff_hours >= 12.0:
+            due = True
+        elif freq == "daily" and diff_hours >= 24.0:
+            due = True
+
+    if not due:
+        return False
+
+    # Prevent overlapping active tasks
+    active_task = db.scalar(
+        select(Task).where(
+            Task.task_type == "discovery_scan",
+            Task.status.in_(["pending", "running"]),
+        )
+    )
+    if active_task:
+        return False
+
+    # Trigger scheduled discovery task
+    discovery_service.enqueue_task(db, "discovery_scan", json.dumps({"trigger": "scheduled"}))
+    profile_service.set_control(db, "last_scheduled_discovery_at", datetime.now(UTC).isoformat())
+    db.add(
+        PersistedEvent(
+            event_type="SCHEDULED_DISCOVERY_TRIGGERED",
+            summary=f"Periodic discovery task queued automatically ({freq})",
+            source="scheduler",
+            outcome="success",
+        )
+    )
+    db.commit()
+    logger.info("Periodic scheduled discovery task queued successfully.")
+    return True
 
 
 def start_scheduler():
