@@ -106,15 +106,18 @@ def read_preferences(db: Session, enc: EncryptionService) -> PreferenceOut:
     pref = profile.preferences
     assert pref is not None
     return PreferenceOut(
-        target_roles=[TargetRole(r) for r in pref.target_roles_csv.split(",") if r],
+        target_roles=[TargetRole(r) for r in pref.target_roles_csv.split(",") if r and r in [t.value for t in TargetRole]],
         min_stipend_amount=pref.min_stipend_amount,
         stipend_currency=pref.stipend_currency,
         stipend_period=StipendPeriod(pref.stipend_period),
         flag_unknown_stipend=pref.flag_unknown_stipend,
         allowed_locations=[
-            LocationOption(loc) for loc in pref.allowed_locations_csv.split(",") if loc
+            LocationOption(loc) for loc in pref.allowed_locations_csv.split(",") if loc and loc in [l.value for l in LocationOption]
         ],
         daily_application_limit=pref.daily_application_limit,
+        internship_duration=pref.internship_duration or "any",
+        joining_availability=pref.joining_availability or "immediate",
+        posting_freshness_days=pref.posting_freshness_days or 30,
         updated_at=pref.updated_at,
     )
 
@@ -132,6 +135,9 @@ def update_preferences(
     pref.flag_unknown_stipend = payload.flag_unknown_stipend
     pref.allowed_locations_csv = ",".join(loc.value for loc in payload.allowed_locations)
     pref.daily_application_limit = payload.daily_application_limit
+    pref.internship_duration = payload.internship_duration or "any"
+    pref.joining_availability = payload.joining_availability or "immediate"
+    pref.posting_freshness_days = payload.posting_freshness_days or 30
     profile.revision += 1
     record_audit(db, "PREFERENCES_UPDATED", f"Updated preferences (revision {profile.revision})")
     db.flush()

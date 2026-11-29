@@ -72,6 +72,9 @@ class Preference(Base):
     flag_unknown_stipend: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     allowed_locations_csv: Mapped[str] = mapped_column(Text, nullable=False)
     daily_application_limit: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
+    internship_duration: Mapped[str | None] = mapped_column(String(64), nullable=True, default="any")
+    joining_availability: Mapped[str | None] = mapped_column(String(64), nullable=True, default="immediate")
+    posting_freshness_days: Mapped[int | None] = mapped_column(Integer, nullable=True, default=30)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
     )

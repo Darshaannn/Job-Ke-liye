@@ -6,6 +6,7 @@ from sklearn.metrics.pairwise import cosine_similarity
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from app.core.encryption import EncryptionService
+from app.models.discovery import JobOccurrence
 from app.models.matching import Job, Match
 from app.schemas.matching import EligibilityStatus, MatchExplanation, MatchOut
 from app.services import profile_service
@@ -37,6 +38,15 @@ SKILL_TAXONOMY: dict[str, list[str]] = {
     "data_engineering": ["data engineering", "etl", "spark", "airflow"],
     "docker": ["docker", "container"],
     "git": ["git", "github"],
+    "sde": ["software engineering", "software engineer", "sde", "developer", "coding"],
+    "frontend": ["frontend", "front-end", "ui", "ux", "css", "html", "tailwind"],
+    "backend": ["backend", "back-end", "node", "django", "flask", "api"],
+    "full_stack": ["full stack", "fullstack", "mern", "mean"],
+    "ai_engineering": ["ai engineering", "ai engineer", "prompt engineering", "langchain", "llamaindex", "rag"],
+    "ai_automation": ["ai automation", "agent", "agents", "n8n", "crewai", "autogen"],
+    "ai_research": ["ai research", "deep learning", "nlp", "computer vision", "cv", "transformer"],
+    "data_analytics": ["data analytics", "data analyst", "power bi", "tableau", "sql", "excel"],
+    "data_science": ["data science", "data scientist", "pandas", "numpy", "statistics"],
 }
 
 
@@ -66,25 +76,92 @@ def compute_tfidf_similarity(candidate_text: str, job_text: str) -> float:
         return 0.0
 
 
-def evaluate_eligibility(job: Job, min_stipend_inr: int | None) -> tuple[EligibilityStatus, list[str], list[str]]:
+def evaluate_eligibility(
+    job: Job,
+    min_stipend_inr: int | None,
+    flag_unknown_stipend: bool = True,
+    allowed_locations: list[str] | None = None,
+    target_roles: list[str] | None = None,
+) -> tuple[EligibilityStatus, list[str], list[str]]:
     """Deterministic eligibility gates. Hard conflicts -> EXCLUDED; unknowns -> REVIEW."""
     exclusions: list[str] = []
     unknowns: list[str] = []
 
-    if job.employment_type.lower() != "internship":
-        exclusions.append(f"Employment type '{job.employment_type}' is not internship")
+    # 1. Employment type gate
+    emp_type = (job.employment_type or "").lower().strip()
+    title_lower = (job.title or "").lower()
+    desc_lower = (job.description_text or "")[:1000].lower()
 
-    # Location / India-remote gate
-    loc = job.location_text.lower()
-    scope = job.remote_scope.lower()
-    if scope in {"us_only", "eu_only", "ineligible"}:
-        exclusions.append(f"Remote scope '{job.remote_scope}' is not eligible for India")
-    elif scope == "unknown" and "mumbai" not in loc and "india" not in loc:
+    is_intern = (
+        emp_type in {"internship", "intern", "trainee", "fellowship"}
+        or "intern" in title_lower
+        or "trainee" in title_lower
+        or "fellowship" in title_lower
+        or "internship" in desc_lower
+    )
+    is_confirmed_senior_or_ft = (
+        emp_type in {"full_time", "full-time", "permanent", "executive"}
+        or "senior" in title_lower
+        or "director" in title_lower
+        or "lead " in title_lower
+        or "manager" in title_lower
+        or "vp " in title_lower
+        or "account executive" in title_lower
+    )
+
+    if is_confirmed_senior_or_ft and not is_intern:
+        exclusions.append(f"Confirmed senior/full-time or non-internship position ('{job.title}')")
+    elif not is_intern:
+        if emp_type in {"contract", "part_time", "temporary"}:
+            unknowns.append(f"Employment type '{job.employment_type}' may be relevant contract/internship; manual review required")
+        else:
+            exclusions.append(f"Employment type '{job.employment_type}' is not recognized as internship")
+
+    # 2. Target domain / role check (if target_roles configured)
+    # If the role is clearly an internship with matching keywords, consider it eligible
+    if target_roles:
+        matched_role = False
+        text_to_check = f"{title_lower} {desc_lower}"
+        for role in target_roles:
+            role_key = role.lower()
+            aliases = SKILL_TAXONOMY.get(role_key, [role_key.replace("_", " ")])
+            for alias in aliases:
+                if alias in text_to_check:
+                    matched_role = True
+                    break
+            if matched_role:
+                break
+        # If it's a confirmed internship with software/dev keywords or intern in title, don't flag unknown
+        if not matched_role:
+            dev_keywords = {"python", "react", "developer", "engineering", "engineer", "software", "tech", "data", "ai", "coding"}
+            if any(kw in text_to_check for kw in dev_keywords):
+                matched_role = True
+            elif not ("intern" in title_lower):
+                unknowns.append("Job domain does not explicitly match selected target roles")
+
+    # 3. Location / India-remote gate
+    loc = (job.location_text or "").lower()
+    scope = (job.remote_scope or "").lower()
+    india_eligible = (
+        "india" in loc
+        or "mumbai" in loc
+        or "bengaluru" in loc
+        or "bangalore" in loc
+        or "remote" in loc
+        or "worldwide" in loc
+        or "anywhere" in loc
+        or scope in {"remote_india", "international_remote_india_eligible", "anywhere"}
+    )
+
+    if scope in {"us_only", "eu_only", "ineligible", "north_america_only"}:
+        exclusions.append(f"Remote scope '{job.remote_scope}' is strictly not eligible for candidates in India")
+    elif not india_eligible and scope == "unknown":
         unknowns.append("Location/India-remote eligibility is unknown")
 
-    # Stipend INR monthly normalization
+    # 4. Stipend INR monthly normalization
     if job.stipend_min is None or job.stipend_currency is None or job.stipend_period == "unknown":
-        unknowns.append("Stipend amount, currency, or period is unknown")
+        if flag_unknown_stipend:
+            unknowns.append("Stipend amount, currency, or period is unknown")
     elif job.stipend_currency.upper() != "INR":
         unknowns.append(f"Stipend currency '{job.stipend_currency}' requires manual conversion")
     else:
@@ -113,7 +190,13 @@ def score_job_for_profile(
     prefs = profile_service.read_preferences(db, enc)
     facts = profile_service.list_facts(db, enc)
 
-    status, exclusions, unknowns = evaluate_eligibility(job, prefs.min_stipend_amount)
+    status, exclusions, unknowns = evaluate_eligibility(
+        job=job,
+        min_stipend_inr=prefs.min_stipend_amount,
+        flag_unknown_stipend=prefs.flag_unknown_stipend,
+        allowed_locations=[loc.value for loc in prefs.allowed_locations],
+        target_roles=[role.value for role in prefs.target_roles],
+    )
 
     candidate_chunks = [f"{f.category} {f.fact_key} {f.value}" for f in facts]
     candidate_text = " ".join(candidate_chunks)
@@ -210,6 +293,11 @@ def score_job_for_profile(
         match_row.explanation_json = explanation.model_dump_json()
 
     db.flush()
+
+    occ = db.scalar(
+        select(JobOccurrence.apply_url).where(JobOccurrence.job_id == job.id).limit(1)
+    )
+
     return MatchOut(
         id=match_row.id,
         job_id=job.id,
@@ -220,5 +308,15 @@ def score_job_for_profile(
         fit_score=match_row.fit_score,
         ranker_version=match_row.ranker_version,
         explanation=explanation,
+        candidate_decision=match_row.candidate_decision,
+        decision_notes=match_row.decision_notes,
+        decided_at=match_row.decided_at,
+        location_text=job.location_text,
+        remote_scope=job.remote_scope,
+        stipend_min=job.stipend_min,
+        stipend_currency=job.stipend_currency,
+        stipend_period=job.stipend_period,
+        apply_url=occ or "",
+        posted_at=job.posted_at,
         updated_at=match_row.updated_at,
     )

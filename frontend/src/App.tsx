@@ -1,31 +1,47 @@
-import { useEffect, useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   Activity,
   BarChart3,
   Briefcase,
   Building2,
   CheckCircle2,
+  ChevronRight,
+  ExternalLink,
   FileText,
+  Filter,
+  Globe,
   Inbox,
   LayoutDashboard,
   Menu,
+  Play,
+  Plus,
   Radio,
   RefreshCw,
+  Search,
   Send,
   Settings,
   ShieldAlert,
   ShieldCheck,
+  Square,
+  Trash2,
+  Upload,
   User,
+  XCircle,
 } from "lucide-react";
 import OnboardingWizard from "./OnboardingWizard";
 import {
+  ActionPackageData,
   AnalyticsSummary,
+  CompanyData,
+  ContactData,
   DashboardSummary,
   FactItem,
   MatchItem,
+  OutreachDraftData,
   PreferencesData,
   ProfileData,
   SourceItem,
+  TrackerItemData,
   approvePackage,
   createCompany,
   createContact,
@@ -34,26 +50,35 @@ import {
   createPackage,
   decideMatch,
   deleteFact,
+  deleteSource,
   executeApplication,
   fetchAiStatus,
   fetchAnalytics,
+  fetchCompanies,
+  fetchContacts,
   fetchDashboardSummary,
   fetchFacts,
   fetchMatches,
   fetchOnboardingStatus,
+  fetchOutreachDrafts,
+  fetchPackages,
   fetchPreferences,
   fetchProfile,
   fetchSources,
+  fetchTrackerItems,
   importManualJob,
   initSession,
-  matchJob,
   parseResumeFile,
+  researchCompany,
   scanAllSources,
   scanAtsBoard,
   testGroqConnection,
   toggleControl,
+  updateOutreachDraft,
+  updatePackage,
   updatePreferences,
   updateProfile,
+  updateTrackerStatus,
   upsertSource,
 } from "./api/client";
 
@@ -74,13 +99,16 @@ type NavTab =
 const C = {
   bg: "#09090b",
   surface: "#18181b",
+  card: "#1f1f23",
   border: "#27272a",
   text: "#f4f4f5",
   muted: "#a1a1aa",
   indigo: "#6366f1",
+  indigoHover: "#4f46e5",
   green: "#22c55e",
   amber: "#f59e0b",
   red: "#ef4444",
+  blue: "#38bdf8",
 };
 
 export default function App() {
@@ -96,60 +124,88 @@ export default function App() {
   const [groqTestMsg, setGroqTestMsg] = useState<string | null>(null);
   const [facts, setFacts] = useState<FactItem[]>([]);
   const [analytics, setAnalytics] = useState<AnalyticsSummary | null>(null);
-  const [filter, setFilter] = useState<string>("eligible");
-  const [events, setEvents] = useState<string[]>([]);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
+  const [packages, setPackages] = useState<ActionPackageData[]>([]);
+  const [companies, setCompanies] = useState<CompanyData[]>([]);
+  const [contacts, setContacts] = useState<ContactData[]>([]);
+  const [outreachDrafts, setOutreachDrafts] = useState<OutreachDraftData[]>([]);
+  const [trackerItems, setTrackerItems] = useState<TrackerItemData[]>([]);
 
-  // Queue & Outreach state
-  const [approvedJobIds, setApprovedJobIds] = useState<number[]>([]);
-  const [activePkg, setActivePkg] = useState<{ id: number; job_id: number; payload_hash: string; attachment_hash: string; cover_letter: string; model_id: string; nonce?: string } | null>(null);
-  const [compName, setCompName] = useState("");
-  const [compDomain, setCompDomain] = useState("");
-  const [lastCompId, setLastCompId] = useState<number | null>(null);
-  const [contactName, setContactName] = useState("");
-  const [contactEmail, setContactEmail] = useState("");
-  const [lastContactId, setLastContactId] = useState<number | null>(null);
-  const [outreachDraft, setOutreachDraft] = useState<string | null>(null);
-  const [newSrcName, setNewSrcName] = useState("greenhouse");
-  const [newSrcBoard, setNewSrcBoard] = useState("");
+  // Inbox & Filter state
+  const [inboxFilter, setInboxFilter] = useState<string>("all_vacancies");
+  const [selectedJob, setSelectedJob] = useState<MatchItem | null>(null);
 
-  // Editable profile & fact state
+  // Discovery state
+  const [scanning, setScanning] = useState(false);
+  const [scanStats, setScanStats] = useState<any>(null);
+  const [scanMessage, setScanMessage] = useState<string | null>(null);
+  const [atsSource, setAtsSource] = useState<"greenhouse" | "lever" | "ashby">("greenhouse");
+  const [atsBoard, setAtsBoard] = useState("vercel");
+
+  // Manual import state
+  const [manualComp, setManualComp] = useState("");
+  const [manualTitle, setManualTitle] = useState("");
+  const [manualDesc, setManualDesc] = useState("");
+  const [manualLoc, setManualLoc] = useState("");
+  const [manualStipend, setManualStipend] = useState<string>("");
+  const [manualMsg, setManualMsg] = useState<string | null>(null);
+
+  // Candidate Profile state
   const [profName, setProfName] = useState("");
   const [profEmail, setProfEmail] = useState("");
   const [profPhone, setProfPhone] = useState("");
   const [profCity, setProfCity] = useState("Mumbai");
   const [profMsg, setProfMsg] = useState<string | null>(null);
-  const [factCat, setFactCat] = useState("skill");
+  const [factCat, setFactCat] = useState("technical_skills");
   const [factKey, setFactKey] = useState("");
   const [factVal, setFactVal] = useState("");
 
-  const [company, setCompany] = useState("");
-  const [title, setTitle] = useState("");
-  const [desc, setDesc] = useState("");
-  const [importMsg, setImportMsg] = useState<string | null>(null);
+  // Application Queue AI package state
+  const [cloudConsent, setCloudConsent] = useState(true);
+  const [selectedModel, setSelectedModel] = useState("openai/gpt-oss-120b");
+  const [generatingPkgId, setGeneratingPkgId] = useState<number | null>(null);
+  const [editingLetter, setEditingLetter] = useState<{ id: number; text: string } | null>(null);
+  const [queueActionMsg, setQueueActionMsg] = useState<string | null>(null);
 
-  // Automatic ATS Discovery state
-  const [atsSource, setAtsSource] = useState<"greenhouse" | "lever" | "ashby">("greenhouse");
-  const [atsBoard, setAtsBoard] = useState("vercel");
-  const [scanning, setScanning] = useState(false);
-  const [scanResult, setScanResult] = useState<string | null>(null);
+  // Companies state
+  const [newCompName, setNewCompName] = useState("");
+  const [newCompDomain, setNewCompDomain] = useState("");
+  const [researchingCompId, setResearchingCompId] = useState<number | null>(null);
 
-  async function loadAll(currentFilter = filter) {
+  // Outreach state
+  const [selectedCompId, setSelectedCompId] = useState<number | null>(null);
+  const [selectedContactId, setSelectedContactId] = useState<number | null>(null);
+  const [outreachChannel, setOutreachChannel] = useState<"linkedin_manual" | "email_draft">("linkedin_manual");
+  const [outreachType, setOutreachType] = useState<"speculative" | "post_application">("speculative");
+  const [outreachGenMsg, setOutreachGenMsg] = useState<string | null>(null);
+  const [editingDraft, setEditingDraft] = useState<{ id: number; text: string; subject: string } | null>(null);
+
+  // Tracker state
+  const [trackerFilter, setTrackerFilter] = useState<string>("all");
+
+  // Global state
+  const [events, setEvents] = useState<string[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+
+  async function loadAll() {
     setLoading(true);
     setError(null);
     try {
       const ob = await fetchOnboardingStatus();
       setOnboardingDone(ob.completed);
-      const [s, m, p, f, a, pr, src, ai] = await Promise.all([
+      const [s, m, p, f, a, pr, src, ai, pkgs, comps, drafts, trk] = await Promise.all([
         fetchDashboardSummary(),
-        fetchMatches(currentFilter || undefined),
+        fetchMatches(),
         fetchProfile(),
         fetchFacts(),
         fetchAnalytics(),
         fetchPreferences(),
         fetchSources(),
         fetchAiStatus(),
+        fetchPackages(),
+        fetchCompanies(),
+        fetchOutreachDrafts(),
+        fetchTrackerItems(),
       ]);
       setSummary(s);
       setMatches(m);
@@ -163,201 +219,349 @@ export default function App() {
       setPrefs(pr);
       setSources(src);
       setAiStatus(ai);
+      setPackages(pkgs);
+      setCompanies(comps);
+      setOutreachDrafts(drafts);
+      setTrackerItems(trk);
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Backend request failed. Check PostgreSQL (.env) and run alembic upgrade head."
-      );
+      setError(err instanceof Error ? err.message : "Backend request failed.");
     } finally {
       setLoading(false);
     }
   }
 
   useEffect(() => {
-    let es: EventSource | null = null;
     initSession()
-      .then(() => {
-        void loadAll();
-        es = new EventSource("/api/v1/events");
-        es.onmessage = (ev) => {
-          setEvents((prev) => [ev.data, ...prev].slice(0, 25));
-        };
-      })
-      .catch((err) => {
-        setError(err instanceof Error ? err.message : "Session initialization failed");
-        setLoading(false);
-      });
-    return () => {
-      es?.close();
-    };
+      .then(() => loadAll())
+      .catch((err) => setError(err.message));
   }, []);
 
-  async function handleToggle(kind: "discovery" | "kill-switch", nextVal: boolean) {
+  // SSE setup
+  useEffect(() => {
+    let es: EventSource | null = null;
     try {
-      const updated = await toggleControl(kind, nextVal);
-      setSummary((prev) => (prev ? { ...prev, controls: updated } : prev));
+      es = new EventSource("/api/v1/events", { withCredentials: true });
+      es.onmessage = (e) => {
+        setEvents((prev) => [e.data, ...prev.slice(0, 49)]);
+      };
+    } catch {
+      // SSE fallback
+    }
+    return () => es?.close();
+  }, []);
+
+  // Filtered jobs in Job Inbox
+  const filteredMatches = matches.filter((m) => {
+    if (inboxFilter === "recommended") return m.eligibility_status === "eligible";
+    if (inboxFilter === "review") return m.eligibility_status === "review";
+    if (inboxFilter === "approved") return m.candidate_decision === "approved";
+    if (inboxFilter === "rejected") return m.candidate_decision === "rejected";
+    if (inboxFilter === "excluded") return m.eligibility_status === "excluded";
+    return true; // all_vacancies
+  });
+
+  // Approved matches for queue
+  const approvedMatches = matches.filter((m) => m.candidate_decision === "approved");
+
+  // Handler: Save Preferences
+  async function handleSavePreferences(e: React.FormEvent) {
+    e.preventDefault();
+    if (!prefs) return;
+    try {
+      const updated = await updatePreferences(prefs);
+      setPrefs(updated);
+      await loadAll();
+      alert("Job preferences saved and existing vacancies recalculated against profile!");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to update control");
+      alert("Failed to save preferences: " + (err instanceof Error ? err.message : String(err)));
     }
   }
 
-  async function handleStartDiscovery(e: React.FormEvent) {
-    e.preventDefault();
+  // Handler: Start Automatic Discovery (Multi-Company)
+  async function handleStartAutomaticDiscovery() {
     setScanning(true);
-    setScanResult(null);
-    setError(null);
+    setScanMessage("Scanning all enabled company boards via verified Greenhouse, Lever, and Ashby APIs...");
+    setScanStats(null);
     try {
-      await toggleControl("discovery", true);
-      const res = await scanAtsBoard(atsSource, atsBoard.trim());
-      setScanResult(
-        `Scanned ${res.source}/${res.board}: ${res.total_retrieved} retrieved, ${res.imported} new, ${res.duplicates_skipped} duplicates skipped, ${res.internships_identified} internships, ${res.matched} matched (${res.eligible} eligible, ${res.review} review, ${res.excluded} excluded).`
+      const res = await scanAllSources();
+      setScanStats(res);
+      setScanMessage(
+        `Scanned ${res.scanned} companies: ${res.total_retrieved} vacancies retrieved, ${res.total_internships} internships identified, ${res.total_eligible} eligible matches, ${res.total_review} needs review, ${res.total_excluded} excluded.`
       );
       await loadAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Discovery scan failed");
+      setScanMessage("Discovery scan failed: " + (err instanceof Error ? err.message : String(err)));
     } finally {
       setScanning(false);
     }
   }
 
-  async function handleImport(e: React.FormEvent) {
+  // Handler: Single ATS Board Scan
+  async function handleSingleAtsScan(e: React.FormEvent) {
     e.preventDefault();
-    setImportMsg(null);
+    setScanning(true);
+    setScanMessage(`Scanning ${atsSource}/${atsBoard}...`);
     try {
-      const job = await importManualJob({
-        source_name: "manual",
-        external_job_id: `manual-${Date.now()}`,
-        company_name: company,
-        title,
-        location_text: "Mumbai",
-        remote_scope: "mumbai_hybrid",
-        stipend_min: 15000,
-        stipend_currency: "INR",
-        stipend_period: "monthly",
-        description_text: desc,
-      });
-      await matchJob(job.id);
-      setImportMsg(`Imported & scored #${job.id}: ${job.title} at ${job.company_name}`);
-      setCompany("");
-      setTitle("");
-      setDesc("");
-      void loadAll();
+      const res = await scanAtsBoard(atsSource, atsBoard);
+      setScanMessage(
+        `Scanned ${res.source}/${res.board}: ${res.total_retrieved} retrieved, ${res.imported} new, ${res.duplicates_skipped} duplicates skipped, ${res.internships_identified} internships, ${res.matched} matched (${res.eligible} eligible, ${res.review} review, ${res.excluded} excluded).`
+      );
+      await loadAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Import failed");
+      setScanMessage("Scan failed: " + (err instanceof Error ? err.message : String(err)));
+    } finally {
+      setScanning(false);
     }
   }
 
-  if (onboardingDone === false) {
-    return (
-      <div style={{ minHeight: "100vh", background: C.bg, padding: 24 }}>
-        <OnboardingWizard onComplete={() => void loadAll()} />
-      </div>
-    );
+  // Handler: Manual Job Import
+  async function handleManualImport(e: React.FormEvent) {
+    e.preventDefault();
+    if (!manualComp || !manualTitle || !manualDesc) return;
+    try {
+      await importManualJob({
+        source_name: "manual",
+        external_job_id: `manual-${Date.now()}`,
+        company_name: manualComp,
+        title: manualTitle,
+        location_text: manualLoc || "unknown",
+        remote_scope: manualLoc.toLowerCase().includes("remote") ? "remote_india" : "unknown",
+        stipend_min: manualStipend ? parseInt(manualStipend, 10) : null,
+        stipend_currency: manualStipend ? "INR" : null,
+        stipend_period: manualStipend ? "monthly" : "unknown",
+        description_text: manualDesc,
+      });
+      setManualMsg("Job successfully imported and scored!");
+      setManualComp("");
+      setManualTitle("");
+      setManualDesc("");
+      setManualLoc("");
+      setManualStipend("");
+      await loadAll();
+    } catch (err) {
+      setManualMsg("Import failed: " + (err instanceof Error ? err.message : String(err)));
+    }
   }
 
-  const workspaceNav: { id: NavTab; label: string; icon: React.ReactNode }[] = [
-    { id: "overview", label: "Overview", icon: <LayoutDashboard size={16} /> },
-    { id: "discovery", label: "Live Discovery", icon: <Radio size={16} /> },
-    { id: "inbox", label: "Job Inbox", icon: <Inbox size={16} /> },
-    { id: "queue", label: "Application Queue", icon: <FileText size={16} /> },
-    { id: "companies", label: "Companies", icon: <Building2 size={16} /> },
-    { id: "outreach", label: "Outreach", icon: <Send size={16} /> },
-    { id: "tracker", label: "Tracker", icon: <Briefcase size={16} /> },
-    { id: "analytics", label: "Analytics", icon: <BarChart3 size={16} /> },
-  ];
+  // Handler: Decision (Approve / Reject)
+  async function handleDecision(matchId: number, decision: "approved" | "rejected") {
+    try {
+      await decideMatch(matchId, decision);
+      await loadAll();
+    } catch (err) {
+      alert("Failed to record decision: " + (err instanceof Error ? err.message : String(err)));
+    }
+  }
 
-  const configNav: { id: NavTab; label: string; icon: React.ReactNode }[] = [
-    { id: "profile", label: "Candidate Profile", icon: <User size={16} /> },
-    { id: "settings", label: "Settings", icon: <Settings size={16} /> },
-    { id: "logs", label: "Activity Logs", icon: <Activity size={16} /> },
-    { id: "security", label: "Security Centre", icon: <ShieldCheck size={16} /> },
-  ];
+  // Handler: Generate Action Package
+  async function handleGeneratePackage(jobId: number) {
+    setGeneratingPkgId(jobId);
+    setQueueActionMsg(null);
+    try {
+      await createPackage(jobId, cloudConsent, selectedModel);
+      setQueueActionMsg("Application package generated successfully!");
+      await loadAll();
+    } catch (err) {
+      setQueueActionMsg("Generation error: " + (err instanceof Error ? err.message : String(err)));
+    } finally {
+      setGeneratingPkgId(null);
+    }
+  }
 
-  const cardStyle: React.CSSProperties = {
-    background: C.surface,
-    border: `1px solid ${C.border}`,
-    borderRadius: 8,
-    padding: 16,
-  };
+  // Handler: Save Edited Package Draft
+  async function handleSavePackageDraft(packageId: number, coverLetter: string) {
+    try {
+      await updatePackage(packageId, coverLetter);
+      setEditingLetter(null);
+      await loadAll();
+      alert("Application package updated! A new package revision was created and prior approvals were invalidated.");
+    } catch (err) {
+      alert("Failed to save package draft: " + (err instanceof Error ? err.message : String(err)));
+    }
+  }
+
+  // Handler: Approve Package for Hand-off
+  async function handleApprovePackage(pkg: ActionPackageData) {
+    try {
+      const res = await approvePackage(pkg.id, pkg.payload_hash, pkg.attachment_hash);
+      alert(`Package approved for manual application! Nonce: ${res.nonce}`);
+      await loadAll();
+    } catch (err) {
+      alert("Approval error: " + (err instanceof Error ? err.message : String(err)));
+    }
+  }
+
+  // Handler: Execute Application
+  async function handleExecuteApplication(pkg: ActionPackageData, manualConfirmed: boolean) {
+    if (!pkg.approval_nonce) {
+      alert("Approve the package first to receive a one-time approval nonce.");
+      return;
+    }
+    try {
+      const res = await executeApplication({
+        package_id: pkg.id,
+        approval_nonce: pkg.approval_nonce,
+        idempotency_key: `hand-off-${pkg.id}-${Date.now()}`,
+        source_name: "linkedin",
+        manual_confirmed: manualConfirmed,
+      });
+      alert(`Application handoff executed: ${res.status} (proof: ${res.proof_kind})`);
+      await loadAll();
+    } catch (err) {
+      alert("Execution error: " + (err instanceof Error ? err.message : String(err)));
+    }
+  }
+
+  // Handler: Research Company
+  async function handleResearchCompany(companyId: number) {
+    setResearchingCompId(companyId);
+    try {
+      await researchCompany(companyId);
+      await loadAll();
+    } catch (err) {
+      alert("Company research failed: " + (err instanceof Error ? err.message : String(err)));
+    } finally {
+      setResearchingCompId(null);
+    }
+  }
+
+  // Handler: Generate Outreach Draft
+  async function handleGenerateOutreach() {
+    if (!selectedCompId || !selectedContactId) {
+      alert("Select both a target company and a contact.");
+      return;
+    }
+    setOutreachGenMsg("Generating personalized outreach draft...");
+    try {
+      await createOutreachDraft({
+        company_id: selectedCompId,
+        contact_id: selectedContactId,
+        channel: outreachChannel,
+        outreach_type: outreachType,
+      });
+      setOutreachGenMsg("Outreach draft created successfully!");
+      await loadAll();
+    } catch (err) {
+      setOutreachGenMsg("Draft generation failed: " + (err instanceof Error ? err.message : String(err)));
+    }
+  }
+
+  // Handler: Update Tracker Status
+  async function handleUpdateTrackerStatus(matchId: number, status: string, notes?: string) {
+    try {
+      await updateTrackerStatus(matchId, status, notes);
+      await loadAll();
+    } catch (err) {
+      alert("Failed to update status: " + (err instanceof Error ? err.message : String(err)));
+    }
+  }
 
   return (
-    <div style={{ display: "flex", minHeight: "100vh", background: C.bg, color: C.text }}>
-      {/* Collapsible Sidebar */}
+    <div style={{ display: "flex", height: "100vh", backgroundColor: C.bg, color: C.text, fontFamily: "Inter, sans-serif" }}>
+      {/* Sidebar Navigation */}
       <aside
         style={{
-          width: collapsed ? 64 : 240,
-          background: C.surface,
+          width: collapsed ? "72px" : "260px",
+          backgroundColor: C.surface,
           borderRight: `1px solid ${C.border}`,
-          padding: 12,
           display: "flex",
           flexDirection: "column",
-          gap: 4,
-          transition: "width 150ms ease",
+          transition: "width 0.2s ease",
+          zIndex: 20,
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "6px 8px", marginBottom: 8 }}>
-          {!collapsed && <span style={{ fontWeight: 700, fontSize: 15, letterSpacing: -0.3 }}>CareerPilot</span>}
-          <button
-            aria-label="Toggle sidebar"
-            onClick={() => setCollapsed((c) => !c)}
-            style={{ background: "transparent", border: "none", color: C.muted, cursor: "pointer", padding: 4 }}
-          >
+        <div style={{ padding: "18px 16px", display: "flex", alignItems: "center", justifyContent: "space-between", borderBottom: `1px solid ${C.border}` }}>
+          {!collapsed && (
+            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              <div style={{ width: 28, height: 28, borderRadius: 6, backgroundColor: C.indigo, display: "flex", alignItems: "center", justifyContent: "center" }}>
+                <Briefcase size={16} color="#fff" />
+              </div>
+              <span style={{ fontWeight: 700, fontSize: 16, letterSpacing: -0.3 }}>CareerPilot</span>
+            </div>
+          )}
+          <button onClick={() => setCollapsed(!collapsed)} style={{ background: "none", border: "none", color: C.muted, cursor: "pointer", padding: 4 }}>
             <Menu size={18} />
           </button>
         </div>
 
-        {!collapsed && <div style={{ fontSize: 11, fontWeight: 600, color: C.muted, padding: "6px 8px" }}>WORKSPACE</div>}
-        {workspaceNav.map((item) => (
-          <button
-            key={item.id}
-            onClick={() => setTab(item.id)}
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 10,
-              padding: "8px 10px",
-              background: tab === item.id ? "#27272a" : "transparent",
-              color: tab === item.id ? C.text : C.muted,
-              border: "none",
-              borderRadius: 6,
-              cursor: "pointer",
-              fontSize: 13,
-              fontWeight: tab === item.id ? 600 : 400,
-            }}
-          >
-            {item.icon}
-            {!collapsed && <span>{item.label}</span>}
-          </button>
-        ))}
+        <nav style={{ flex: 1, padding: "12px 8px", display: "flex", flexDirection: "column", gap: 4, overflowY: "auto" }}>
+          {[
+            { id: "overview", label: "Overview", icon: LayoutDashboard },
+            { id: "discovery", label: "Live Discovery", icon: Radio, badge: sources.filter((s) => s.enabled).length },
+            { id: "inbox", label: "Job Inbox", icon: Inbox, badge: matches.filter((m) => m.eligibility_status === "eligible").length },
+            { id: "queue", label: "Application Queue", icon: Briefcase, badge: approvedMatches.length },
+            { id: "companies", label: "Companies", icon: Building2, badge: companies.length },
+            { id: "outreach", label: "Outreach", icon: Send, badge: outreachDrafts.length },
+            { id: "tracker", label: "Tracker", icon: CheckCircle2, badge: trackerItems.length },
+            { id: "analytics", label: "Analytics", icon: BarChart3 },
+            { id: "profile", label: "Candidate Profile", icon: User },
+            { id: "settings", label: "Settings", icon: Settings },
+            { id: "logs", label: "Activity Logs", icon: Activity },
+            { id: "security", label: "Security Centre", icon: ShieldCheck },
+          ].map((item) => {
+            const Icon = item.icon;
+            const active = tab === item.id;
+            return (
+              <button
+                key={item.id}
+                onClick={() => setTab(item.id as NavTab)}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 12,
+                  padding: "10px 12px",
+                  borderRadius: 6,
+                  backgroundColor: active ? C.indigo : "transparent",
+                  color: active ? "#fff" : C.muted,
+                  border: "none",
+                  cursor: "pointer",
+                  textAlign: "left",
+                  fontSize: 14,
+                  fontWeight: active ? 600 : 500,
+                  transition: "all 0.15s ease",
+                }}
+              >
+                <Icon size={18} />
+                {!collapsed && (
+                  <div style={{ flex: 1, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                    <span>{item.label}</span>
+                    {item.badge !== undefined && item.badge > 0 && (
+                      <span style={{ fontSize: 11, backgroundColor: active ? "#ffffff33" : "#27272a", padding: "2px 6px", borderRadius: 10, color: active ? "#fff" : C.muted }}>
+                        {item.badge}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </button>
+            );
+          })}
+        </nav>
 
-        {!collapsed && <div style={{ fontSize: 11, fontWeight: 600, color: C.muted, padding: "12px 8px 6px" }}>CONFIGURATION</div>}
-        {configNav.map((item) => (
-          <button
-            key={item.id}
-            onClick={() => setTab(item.id)}
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 10,
-              padding: "8px 10px",
-              background: tab === item.id ? "#27272a" : "transparent",
-              color: tab === item.id ? C.text : C.muted,
-              border: "none",
-              borderRadius: 6,
-              cursor: "pointer",
-              fontSize: 13,
-              fontWeight: tab === item.id ? 600 : 400,
-            }}
-          >
-            {item.icon}
-            {!collapsed && <span>{item.label}</span>}
-          </button>
-        ))}
+        {/* Global Operational Status */}
+        {!collapsed && summary && (
+          <div style={{ padding: 12, borderTop: `1px solid ${C.border}`, fontSize: 12, display: "flex", flexDirection: "column", gap: 6 }}>
+            <div style={{ display: "flex", justifyContent: "space-between" }}>
+              <span style={{ color: C.muted }}>DRY_RUN:</span>
+              <span style={{ color: summary.controls.dry_run ? C.green : C.amber, fontWeight: 600 }}>{summary.controls.dry_run ? "ENABLED" : "LIVE"}</span>
+            </div>
+            <div style={{ display: "flex", justifyContent: "space-between" }}>
+              <span style={{ color: C.muted }}>Kill Switch:</span>
+              <span style={{ color: summary.controls.outbound_kill_switch ? C.red : C.green, fontWeight: 600 }}>
+                {summary.controls.outbound_kill_switch ? "ACTIVE" : "OFF"}
+              </span>
+            </div>
+            <div style={{ display: "flex", justifyContent: "space-between" }}>
+              <span style={{ color: C.muted }}>Discovery:</span>
+              <span style={{ color: summary.controls.discovery_enabled ? C.green : C.amber, fontWeight: 600 }}>
+                {summary.controls.discovery_enabled ? "RUNNING" : "PAUSED"}
+              </span>
+            </div>
+          </div>
+        )}
       </aside>
 
-      {/* Main Content */}
-      <div style={{ flex: 1, display: "flex", flexDirection: "column" }}>
+      {/* Main Content Pane */}
+      <main style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "hidden", backgroundColor: C.bg }}>
         {/* Top Header */}
         <header
           style={{
@@ -367,621 +571,1586 @@ export default function App() {
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
+            backgroundColor: C.surface,
           }}
         >
-          <span style={{ fontWeight: 600, fontSize: 15, textTransform: "capitalize" }}>{tab}</span>
           <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-            <span
-              style={{
-                fontSize: 12,
-                padding: "4px 8px",
-                borderRadius: 4,
-                background: "#1e1b4b",
-                color: "#a5b4fc",
-                border: `1px solid ${C.indigo}`,
-              }}
-            >
-              {summary?.controls.dry_run !== false ? "DRY_RUN: ON" : "DRY_RUN: OFF"}
-            </span>
+            <h1 style={{ fontSize: 18, fontWeight: 700, textTransform: "capitalize", margin: 0 }}>
+              {tab.replace("_", " ")}
+            </h1>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
             <button
-              onClick={() => void handleToggle("kill-switch", !(summary?.controls.outbound_kill_switch ?? true))}
+              onClick={() => loadAll()}
               style={{
                 display: "flex",
                 alignItems: "center",
                 gap: 6,
-                fontSize: 12,
-                padding: "6px 10px",
+                backgroundColor: "#27272a",
+                color: C.text,
+                border: "none",
                 borderRadius: 6,
-                border: `1px solid ${C.red}`,
-                background: summary?.controls.outbound_kill_switch !== false ? "#450a0a" : "transparent",
-                color: "#fca5a5",
+                padding: "6px 12px",
+                fontSize: 13,
                 cursor: "pointer",
               }}
             >
-              <ShieldAlert size={14} />
-              {summary?.controls.outbound_kill_switch !== false ? "Kill Switch: ACTIVE" : "Emergency Stop"}
+              <RefreshCw size={14} className={loading ? "animate-spin" : ""} />
+              <span>Refresh</span>
             </button>
           </div>
         </header>
 
-        <main style={{ flex: 1, padding: 24, overflowY: "auto" }}>
-          {error && (
-            <div
-              style={{
-                background: "#450a0a",
-                border: `1px solid ${C.red}`,
-                color: "#fecaca",
-                padding: 14,
-                borderRadius: 8,
-                marginBottom: 20,
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-              }}
-            >
-              <span style={{ fontSize: 13 }}>
-                <strong>API / Database Error:</strong> {error}
-              </span>
-              <button
-                onClick={() => void loadAll()}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 6,
-                  background: C.surface,
-                  color: C.text,
-                  border: `1px solid ${C.border}`,
-                  padding: "6px 12px",
-                  borderRadius: 6,
-                  cursor: "pointer",
-                }}
-              >
-                <RefreshCw size={14} /> Retry
-              </button>
-            </div>
-          )}
+        {/* Global Error Banner */}
+        {error && (
+          <div style={{ backgroundColor: "#ef444422", borderBottom: "1px solid #ef4444", padding: "10px 24px", color: "#fca5a5", fontSize: 13, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <span>{error}</span>
+            <button onClick={() => loadAll()} style={{ background: "none", border: "none", color: "#fff", cursor: "pointer", textDecoration: "underline", fontSize: 12 }}>
+              Retry
+            </button>
+          </div>
+        )}
 
-          {loading && <p style={{ color: C.muted }}>Loading local API...</p>}
-
-          {!loading && tab === "overview" && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 16 }}>
-                <div style={cardStyle}>
-                  <div style={{ fontSize: 12, color: C.muted }}>Eligible Matches</div>
-                  <div style={{ fontSize: 28, fontWeight: 700, color: C.green }}>{summary?.counts.eligible ?? 0}</div>
-                </div>
-                <div style={cardStyle}>
-                  <div style={{ fontSize: 12, color: C.muted }}>Needs Review</div>
-                  <div style={{ fontSize: 28, fontWeight: 700, color: C.amber }}>{summary?.counts.review ?? 0}</div>
-                </div>
-                <div style={cardStyle}>
-                  <div style={{ fontSize: 12, color: C.muted }}>Confirmed Applied</div>
-                  <div style={{ fontSize: 28, fontWeight: 700, color: C.indigo }}>{analytics?.confirmed_applications ?? 0}</div>
-                </div>
-                <div style={cardStyle}>
-                  <div style={{ fontSize: 12, color: C.muted }}>Dry-Run Attempts</div>
-                  <div style={{ fontSize: 28, fontWeight: 700 }}>{analytics?.dry_run_attempts ?? 0}</div>
-                </div>
-              </div>
-
-              <div style={cardStyle}>
-                <h3 style={{ marginTop: 0, fontSize: 14 }}>Live Activity (SSE)</h3>
-                {events.length === 0 ? (
-                  <p style={{ color: C.muted, fontSize: 13 }}>No live events recorded yet.</p>
-                ) : (
-                  <ul style={{ margin: 0, paddingLeft: 18, fontSize: 13, color: C.muted }}>
-                    {events.map((e, i) => (
-                      <li key={i}>{e}</li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            </div>
-          )}
-
-          {!loading && tab === "discovery" && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
-              <div style={cardStyle}>
-                <h2 style={{ marginTop: 0, fontSize: 16 }}>Automatic ATS Discovery</h2>
-                <form
-                  onSubmit={(e) => void handleStartDiscovery(e)}
-                  style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center" }}
-                >
-                  <select
-                    value={atsSource}
-                    onChange={(e) =>
-                      setAtsSource(e.target.value as "greenhouse" | "lever" | "ashby")
-                    }
+        {/* Dynamic View Content */}
+        <div style={{ flex: 1, overflowY: "auto", padding: 24 }}>
+          {/* TAB 1: OVERVIEW */}
+          {tab === "overview" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 24 }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 16 }}>
+                {[
+                  { label: "Companies Scanned", val: summary?.counts.companies_scanned ?? sources.filter((s) => s.last_success_at).length, tab: "discovery", color: C.blue },
+                  { label: "Internships Discovered", val: summary?.counts.internships ?? matches.length, tab: "inbox", color: C.indigo },
+                  { label: "Recommended Matches", val: summary?.counts.eligible ?? 0, tab: "inbox", filter: "recommended", color: C.green },
+                  { label: "Needs Review", val: summary?.counts.review ?? 0, tab: "inbox", filter: "review", color: C.amber },
+                  { label: "Approved Opportunities", val: summary?.counts.approved ?? approvedMatches.length, tab: "queue", color: C.indigo },
+                  { label: "Prepared Applications", val: summary?.counts.packages_prepared ?? packages.length, tab: "queue", color: C.blue },
+                  { label: "Applications Submitted", val: summary?.counts.submitted ?? 0, tab: "tracker", color: C.green },
+                  { label: "Upcoming Follow-ups", val: outreachDrafts.length, tab: "outreach", color: C.amber },
+                ].map((st, i) => (
+                  <div
+                    key={i}
+                    onClick={() => {
+                      if (st.filter) setInboxFilter(st.filter);
+                      setTab(st.tab as NavTab);
+                    }}
                     style={{
-                      padding: 8,
-                      background: C.bg,
-                      color: C.text,
+                      backgroundColor: C.surface,
                       border: `1px solid ${C.border}`,
-                      borderRadius: 6,
+                      borderRadius: 8,
+                      padding: 16,
+                      cursor: "pointer",
+                      transition: "transform 0.15s ease",
                     }}
                   >
-                    <option value="greenhouse">Greenhouse</option>
-                    <option value="lever">Lever</option>
-                    <option value="ashby">Ashby</option>
-                  </select>
-                  <input
-                    placeholder="Verified Board Token (e.g. vercel)"
-                    value={atsBoard}
-                    onChange={(e) => setAtsBoard(e.target.value)}
-                    required
-                    style={{
-                      padding: 8,
-                      minWidth: 240,
-                      background: C.bg,
-                      color: C.text,
-                      border: `1px solid ${C.border}`,
-                      borderRadius: 6,
-                    }}
-                  />
+                    <div style={{ color: C.muted, fontSize: 12, marginBottom: 8 }}>{st.label}</div>
+                    <div style={{ fontSize: 28, fontWeight: 700, color: st.color }}>{st.val}</div>
+                    <div style={{ marginTop: 8, fontSize: 11, color: C.muted, display: "flex", alignItems: "center", gap: 4 }}>
+                      <span>View details</span>
+                      <ChevronRight size={12} />
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Quick Actions Panel */}
+              <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 20 }}>
+                <h3 style={{ fontSize: 16, fontWeight: 600, marginBottom: 12 }}>Operational Quick Actions</h3>
+                <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
                   <button
-                    type="submit"
-                    disabled={scanning}
+                    onClick={() => {
+                      setTab("discovery");
+                      handleStartAutomaticDiscovery();
+                    }}
                     style={{
-                      padding: "8px 16px",
-                      background: C.indigo,
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 8,
+                      backgroundColor: C.indigo,
                       color: "#fff",
                       border: "none",
                       borderRadius: 6,
+                      padding: "10px 16px",
                       cursor: "pointer",
                       fontWeight: 600,
                     }}
                   >
-                    {scanning ? "Scanning..." : "Start Discovery"}
+                    <Play size={16} />
+                    <span>Run Multi-Company ATS Discovery</span>
                   </button>
                   <button
-                    type="button"
-                    onClick={() => void handleToggle("discovery", false)}
+                    onClick={() => setTab("inbox")}
                     style={{
-                      padding: "8px 14px",
-                      background: "transparent",
-                      color: C.muted,
-                      border: `1px solid ${C.border}`,
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 8,
+                      backgroundColor: "#27272a",
+                      color: C.text,
+                      border: "none",
                       borderRadius: 6,
+                      padding: "10px 16px",
                       cursor: "pointer",
+                      fontWeight: 600,
                     }}
                   >
-                    Stop Discovery
+                    <Inbox size={16} />
+                    <span>Review Discovered Internships</span>
                   </button>
-                </form>
-                {scanResult && (
-                  <p style={{ color: C.green, fontSize: 13, marginTop: 10 }}>{scanResult}</p>
-                )}
-              </div>
-
-              <div style={cardStyle}>
-                <h3 style={{ marginTop: 0, fontSize: 14 }}>Manual Job Import & Scoring (Secondary)</h3>
-                <form
-                  onSubmit={(e) => void handleImport(e)}
-                  style={{ display: "flex", flexDirection: "column", gap: 10, maxWidth: 460 }}
-                >
-                  <input
-                    placeholder="Company Name"
-                    value={company}
-                    onChange={(e) => setCompany(e.target.value)}
-                    required
-                    style={{ padding: 8, background: C.bg, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6 }}
-                  />
-                  <input
-                    placeholder="Job Title"
-                    value={title}
-                    onChange={(e) => setTitle(e.target.value)}
-                    required
-                    style={{ padding: 8, background: C.bg, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6 }}
-                  />
-                  <textarea
-                    placeholder="Job Description"
-                    value={desc}
-                    onChange={(e) => setDesc(e.target.value)}
-                    rows={3}
-                    required
-                    style={{ padding: 8, background: C.bg, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6 }}
-                  />
                   <button
-                    type="submit"
-                    style={{ padding: "8px 14px", background: C.surface, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6, cursor: "pointer", fontWeight: 600 }}
+                    onClick={() => setTab("settings")}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 8,
+                      backgroundColor: "#27272a",
+                      color: C.text,
+                      border: "none",
+                      borderRadius: 6,
+                      padding: "10px 16px",
+                      cursor: "pointer",
+                      fontWeight: 600,
+                    }}
                   >
-                    Import & Score Job
-                  </button>
-                </form>
-                {importMsg && (
-                  <p style={{ color: C.green, fontSize: 13, display: "flex", alignItems: "center", gap: 6 }}>
-                    <CheckCircle2 size={14} /> {importMsg}
-                  </p>
-                )}
-              </div>
-            </div>
-          )}
-
-          {!loading && tab === "inbox" && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <h2 style={{ margin: 0, fontSize: 16 }}>Job Inbox</h2>
-                <select
-                  value={filter}
-                  onChange={(e) => {
-                    setFilter(e.target.value);
-                    void loadAll(e.target.value);
-                  }}
-                  style={{ padding: 6, background: C.surface, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6 }}
-                >
-                  <option value="eligible">Recommended (Eligible)</option>
-                  <option value="review">Needs Review</option>
-                  <option value="excluded">Excluded</option>
-                  <option value="">All Vacancies</option>
-                </select>
-              </div>
-              {matches.length === 0 ? (
-                <div style={cardStyle}>
-                  <p style={{ color: C.muted, margin: 0 }}>
-                    No matching internships found for your preferences. Try Needs Review or Live Discovery.
-                  </p>
-                </div>
-              ) : (
-                matches.map((m) => (
-                  <div key={m.id} style={cardStyle}>
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                      <strong>{m.job_title} — {m.company_name}</strong>
-                      <span style={{ fontSize: 12, color: C.indigo }}>Score: {m.fit_score} ({m.eligibility_status})</span>
-                    </div>
-                    <p style={{ fontSize: 13, color: C.muted, margin: "8px 0" }}>
-                      Matched: {m.explanation.matched_skills.join(", ") || "None"} | Gaps: {m.explanation.gaps.join(", ") || "None"}
-                    </p>
-                    <div style={{ display: "flex", gap: 8 }}>
-                      <button
-                        onClick={() => void decideMatch(m.id, "approved").then(() => loadAll())}
-                        style={{ padding: "4px 10px", background: C.green, color: "#000", border: "none", borderRadius: 4, cursor: "pointer", fontSize: 12, fontWeight: 600 }}
-                      >
-                        Approve for Prep
-                      </button>
-                      <button
-                        onClick={() => void decideMatch(m.id, "rejected").then(() => loadAll())}
-                        style={{ padding: "4px 10px", background: "transparent", color: C.red, border: `1px solid ${C.red}`, borderRadius: 4, cursor: "pointer", fontSize: 12 }}
-                      >
-                        Reject
-                      </button>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-          )}
-
-          {!loading && tab === "profile" && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-              <div style={cardStyle}>
-                <h2 style={{ marginTop: 0, fontSize: 16 }}>Resume Upload (PDF / DOCX)</h2>
-                <input
-                  type="file"
-                  accept=".pdf,.docx"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) {
-                      void parseResumeFile(f).then((res) => {
-                        if (res.email) setProfEmail(res.email);
-                        if (res.phone) setProfPhone(res.phone);
-                        setProfMsg(`Parsed ${res.filename}: found ${res.skills.length} skills.`);
-                      }).catch((err) => setError(err instanceof Error ? err.message : "Parse failed"));
-                    }
-                  }}
-                />
-              </div>
-
-              <div style={cardStyle}>
-                <h2 style={{ marginTop: 0, fontSize: 16 }}>
-                  Candidate Profile ({profile?.is_synthetic ? "Synthetic Mode" : "Real Profile"} — Rev {profile?.revision ?? 1})
-                </h2>
-                <div style={{ display: "flex", flexDirection: "column", gap: 8, maxWidth: 420 }}>
-                  <input placeholder="Full Name" value={profName} onChange={(e) => setProfName(e.target.value)} style={{ padding: 8, background: C.bg, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6 }} />
-                  <input placeholder="Email" value={profEmail} onChange={(e) => setProfEmail(e.target.value)} style={{ padding: 8, background: C.bg, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6 }} />
-                  <input placeholder="Phone" value={profPhone} onChange={(e) => setProfPhone(e.target.value)} style={{ padding: 8, background: C.bg, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6 }} />
-                  <input placeholder="City" value={profCity} onChange={(e) => setProfCity(e.target.value)} style={{ padding: 8, background: C.bg, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6 }} />
-                  <button
-                    onClick={() =>
-                      void updateProfile({
-                        display_name: profName,
-                        contact: { email: profEmail, phone: profPhone || null, city: profCity },
-                        is_synthetic: false,
-                      }).then(() => {
-                        setProfMsg("Saved real candidate profile.");
-                        return loadAll();
-                      })
-                    }
-                    style={{ padding: "8px 14px", background: C.indigo, color: "#fff", border: "none", borderRadius: 6, cursor: "pointer", fontWeight: 600 }}
-                  >
-                    Save My Candidate Profile
-                  </button>
-                  {profMsg && <p style={{ color: C.green, fontSize: 13 }}>{profMsg}</p>}
-                </div>
-              </div>
-
-              <div style={cardStyle}>
-                <h3 style={{ marginTop: 0, fontSize: 14 }}>Verified Facts (Skills, Education, Projects)</h3>
-                <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
-                  <select value={factCat} onChange={(e) => setFactCat(e.target.value)} style={{ padding: 6, background: C.bg, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6 }}>
-                    <option value="skill">Skill</option>
-                    <option value="education">Education</option>
-                    <option value="project">Project</option>
-                    <option value="experience">Experience</option>
-                  </select>
-                  <input placeholder="Key (e.g. python)" value={factKey} onChange={(e) => setFactKey(e.target.value)} style={{ padding: 6, background: C.bg, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6 }} />
-                  <input placeholder="Value" value={factVal} onChange={(e) => setFactVal(e.target.value)} style={{ padding: 6, flex: 1, background: C.bg, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6 }} />
-                  <button
-                    onClick={() =>
-                      void createFact({ category: factCat, fact_key: factKey, value: factVal }).then(() => {
-                        setFactKey("");
-                        setFactVal("");
-                        return loadAll();
-                      })
-                    }
-                    style={{ padding: "6px 12px", background: C.indigo, color: "#fff", border: "none", borderRadius: 6, cursor: "pointer" }}
-                  >
-                    Add Fact
+                    <Settings size={16} />
+                    <span>Edit Job Preferences</span>
                   </button>
                 </div>
-                {facts.map((f) => (
-                  <div key={f.id} style={{ display: "flex", justifyContent: "space-between", padding: "6px 0", borderBottom: `1px solid ${C.border}`, fontSize: 13 }}>
-                    <span><strong>[{f.category}]</strong> {f.fact_key}: {f.value}</span>
-                    <button onClick={() => void deleteFact(f.id).then(() => loadAll())} style={{ background: "transparent", color: C.red, border: "none", cursor: "pointer" }}>Delete</button>
-                  </div>
-                ))}
               </div>
-            </div>
-          )}
 
-          {!loading && tab === "analytics" && (
-            <div style={cardStyle}>
-              <h2 style={{ marginTop: 0, fontSize: 16 }}>Analytics</h2>
-              {!analytics ? (
-                <p style={{ color: C.muted }}>Analytics unavailable.</p>
-              ) : (
-                <div style={{ fontSize: 14, display: "flex", flexDirection: "column", gap: 6 }}>
-                  <div>Total Matches: {analytics.total_matches}</div>
-                  <div>Confirmed Applications: {analytics.confirmed_applications}</div>
-                  <div>Unconfirmed Attempts: {analytics.unconfirmed_attempts}</div>
-                  <div>Dry-Run Attempts: {analytics.dry_run_attempts}</div>
-                </div>
-              )}
-            </div>
-          )}
-
-          {!loading && tab === "queue" && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-              <div style={cardStyle}>
-                <h2 style={{ marginTop: 0, fontSize: 16 }}>Application Queue</h2>
-                {approvedJobIds.length === 0 && !activePkg ? (
-                  <div>
-                    <p style={{ color: C.muted, fontSize: 13 }}>No approved opportunities yet.</p>
-                    <button onClick={() => setTab("inbox")} style={{ padding: "6px 12px", background: C.indigo, color: "#fff", border: "none", borderRadius: 6, cursor: "pointer" }}>
-                      Go to Job Inbox
-                    </button>
-                  </div>
+              {/* Live Activity (SSE) */}
+              <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 20 }}>
+                <h3 style={{ fontSize: 15, fontWeight: 600, marginBottom: 12, display: "flex", alignItems: "center", gap: 8 }}>
+                  <Activity size={16} color={C.green} />
+                  <span>Live System Activity Events</span>
+                </h3>
+                {events.length === 0 ? (
+                  <div style={{ color: C.muted, fontSize: 13 }}>No live events recorded yet in this session.</div>
                 ) : (
-                  <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                    {approvedJobIds.map((jid) => (
-                      <div key={jid} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: 8, border: `1px solid ${C.border}`, borderRadius: 6 }}>
-                        <span>Job #{jid} — Approved for Preparation</span>
-                        <button
-                          onClick={() =>
-                            void createPackage(jid).then((pkg) =>
-                              setActivePkg({
-                                id: pkg.id,
-                                job_id: pkg.job_id,
-                                payload_hash: pkg.payload_hash,
-                                attachment_hash: pkg.attachment_hash,
-                                cover_letter: pkg.draft.cover_letter,
-                                model_id: pkg.draft.model_id,
-                              })
-                            )
-                          }
-                          style={{ padding: "6px 12px", background: C.indigo, color: "#fff", border: "none", borderRadius: 6, cursor: "pointer" }}
-                        >
-                          Generate Application Package
-                        </button>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 6, maxHeight: 200, overflowY: "auto", fontFamily: "monospace", fontSize: 12 }}>
+                    {events.map((ev, i) => (
+                      <div key={i} style={{ padding: "6px 8px", backgroundColor: "#09090b", borderRadius: 4, color: C.muted }}>
+                        {ev}
                       </div>
                     ))}
                   </div>
                 )}
               </div>
-              {activePkg && (
-                <div style={cardStyle}>
-                  <h3 style={{ marginTop: 0, fontSize: 14 }}>Package #{activePkg.id} (Provider: {activePkg.model_id})</h3>
-                  <textarea value={activePkg.cover_letter} onChange={(e) => setActivePkg({ ...activePkg, cover_letter: e.target.value })} rows={6} style={{ width: "100%", padding: 8, background: C.bg, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6 }} />
-                  <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
+            </div>
+          )}
+
+          {/* TAB 2: LIVE DISCOVERY */}
+          {tab === "discovery" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 24 }}>
+              {/* Automatic Multi-Company Search Header */}
+              <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 24 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 16 }}>
+                  <div>
+                    <h2 style={{ fontSize: 20, fontWeight: 700, margin: "0 0 6px 0" }}>Automatic Multi-Company Discovery</h2>
+                    <p style={{ color: C.muted, fontSize: 14, margin: 0 }}>
+                      Scan genuine public job listings across verified Greenhouse, Lever, and Ashby boards simultaneously.
+                    </p>
+                  </div>
+                  <div style={{ display: "flex", gap: 12 }}>
                     <button
-                      onClick={() =>
-                        void approvePackage(activePkg.id, activePkg.payload_hash, activePkg.attachment_hash).then((a) =>
-                          setActivePkg({ ...activePkg, nonce: a.nonce })
-                        )
-                      }
-                      style={{ padding: "6px 12px", background: C.green, color: "#000", border: "none", borderRadius: 6, cursor: "pointer", fontWeight: 600 }}
+                      onClick={handleStartAutomaticDiscovery}
+                      disabled={scanning}
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 8,
+                        backgroundColor: scanning ? "#3f3f46" : C.indigo,
+                        color: "#fff",
+                        border: "none",
+                        borderRadius: 6,
+                        padding: "10px 20px",
+                        fontWeight: 600,
+                        fontSize: 14,
+                        cursor: scanning ? "not-allowed" : "pointer",
+                      }}
                     >
-                      Approve for Manual Handoff
+                      <Play size={16} />
+                      <span>{scanning ? "Scanning Sources..." : "Start Automatic Discovery"}</span>
                     </button>
-                    {activePkg.nonce && (
+                    {scanning && (
                       <button
-                        onClick={() =>
-                          void executeApplication({
-                            package_id: activePkg.id,
-                            approval_nonce: activePkg.nonce!,
-                            idempotency_key: `manual-${activePkg.id}-${Date.now()}`,
-                            source_name: "linkedin",
-                            manual_confirmed: true,
-                          }).then(() => loadAll())
-                        }
-                        style={{ padding: "6px 12px", background: C.surface, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6, cursor: "pointer" }}
+                        onClick={async () => {
+                          await toggleControl("discovery", false);
+                          setScanning(false);
+                          setScanMessage("Discovery scan stopped by user.");
+                          await loadAll();
+                        }}
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 8,
+                          backgroundColor: C.red,
+                          color: "#fff",
+                          border: "none",
+                          borderRadius: 6,
+                          padding: "10px 16px",
+                          fontWeight: 600,
+                          fontSize: 14,
+                          cursor: "pointer",
+                        }}
                       >
-                        Record Manual Handoff
+                        <Square size={16} />
+                        <span>Stop Discovery</span>
                       </button>
                     )}
                   </div>
+                </div>
+
+                {/* Scan Status & Live Progress */}
+                {scanMessage && (
+                  <div style={{ marginTop: 16, padding: 12, backgroundColor: "#27272a", borderRadius: 6, fontSize: 13, color: C.text }}>
+                    {scanMessage}
+                  </div>
+                )}
+
+                {scanStats && (
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))", gap: 10, marginTop: 16 }}>
+                    <div style={{ backgroundColor: "#09090b", padding: 10, borderRadius: 6 }}>
+                      <div style={{ fontSize: 11, color: C.muted }}>Companies</div>
+                      <div style={{ fontSize: 18, fontWeight: 700 }}>{scanStats.scanned}</div>
+                    </div>
+                    <div style={{ backgroundColor: "#09090b", padding: 10, borderRadius: 6 }}>
+                      <div style={{ fontSize: 11, color: C.muted }}>Retrieved</div>
+                      <div style={{ fontSize: 18, fontWeight: 700 }}>{scanStats.total_retrieved}</div>
+                    </div>
+                    <div style={{ backgroundColor: "#09090b", padding: 10, borderRadius: 6 }}>
+                      <div style={{ fontSize: 11, color: C.muted }}>Internships</div>
+                      <div style={{ fontSize: 18, fontWeight: 700, color: C.indigo }}>{scanStats.total_internships}</div>
+                    </div>
+                    <div style={{ backgroundColor: "#09090b", padding: 10, borderRadius: 6 }}>
+                      <div style={{ fontSize: 11, color: C.muted }}>Eligible</div>
+                      <div style={{ fontSize: 18, fontWeight: 700, color: C.green }}>{scanStats.total_eligible}</div>
+                    </div>
+                    <div style={{ backgroundColor: "#09090b", padding: 10, borderRadius: 6 }}>
+                      <div style={{ fontSize: 11, color: C.muted }}>Needs Review</div>
+                      <div style={{ fontSize: 18, fontWeight: 700, color: C.amber }}>{scanStats.total_review}</div>
+                    </div>
+                    <div style={{ backgroundColor: "#09090b", padding: 10, borderRadius: 6 }}>
+                      <div style={{ fontSize: 11, color: C.muted }}>Excluded FT</div>
+                      <div style={{ fontSize: 18, fontWeight: 700, color: C.red }}>{scanStats.total_excluded}</div>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Verified Sources Directory */}
+              <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 20 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
+                  <div>
+                    <h3 style={{ fontSize: 16, fontWeight: 600, margin: 0 }}>Verified Company Sources ({sources.length})</h3>
+                    <p style={{ fontSize: 12, color: C.muted, margin: "4px 0 0 0" }}>
+                      India-eligible remote technology startups, AI companies, and company watchlist boards.
+                    </p>
+                  </div>
+                </div>
+
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))", gap: 12 }}>
+                  {sources.map((s) => (
+                    <div
+                      key={s.id}
+                      style={{
+                        backgroundColor: "#09090b",
+                        border: `1px solid ${C.border}`,
+                        borderRadius: 6,
+                        padding: 12,
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 8,
+                      }}
+                    >
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+                        <div>
+                          <div style={{ fontWeight: 600, fontSize: 14 }}>{s.company_name || s.board_identifier}</div>
+                          <div style={{ fontSize: 11, color: C.muted }}>
+                            {s.name} ({s.board_identifier || "manual careers"})
+                          </div>
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={s.enabled}
+                          onChange={async (e) => {
+                            await upsertSource({
+                              name: s.name,
+                              board_identifier: s.board_identifier,
+                              company_name: s.company_name || undefined,
+                              careers_url: s.careers_url || undefined,
+                              enabled: e.target.checked,
+                            });
+                            await loadAll();
+                          }}
+                          style={{ cursor: "pointer", width: 16, height: 16 }}
+                        />
+                      </div>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 11 }}>
+                        {s.careers_url ? (
+                          <a href={s.careers_url} target="_blank" rel="noreferrer" style={{ color: C.indigo, display: "flex", alignItems: "center", gap: 4 }}>
+                            <span>Careers URL</span>
+                            <ExternalLink size={10} />
+                          </a>
+                        ) : (
+                          <span style={{ color: C.muted }}>Permitted Public API</span>
+                        )}
+                        <span style={{ color: s.last_success_at ? C.green : C.muted }}>
+                          {s.last_success_at ? "Scanned recently" : "Pending scan"}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Secondary Options: Single Board Scan & Manual Job Import */}
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 20 }}>
+                {/* Single ATS Scan */}
+                <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 20 }}>
+                  <h3 style={{ fontSize: 15, fontWeight: 600, marginBottom: 12 }}>Single Company Board Scan</h3>
+                  <form onSubmit={handleSingleAtsScan} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                    <div>
+                      <label style={{ fontSize: 12, color: C.muted, display: "block", marginBottom: 4 }}>ATS Platform</label>
+                      <select
+                        value={atsSource}
+                        onChange={(e) => setAtsSource(e.target.value as any)}
+                        style={{ width: "100%", padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6 }}
+                      >
+                        <option value="greenhouse">Greenhouse</option>
+                        <option value="lever">Lever</option>
+                        <option value="ashby">Ashby</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label style={{ fontSize: 12, color: C.muted, display: "block", marginBottom: 4 }}>Board Identifier</label>
+                      <input
+                        type="text"
+                        value={atsBoard}
+                        onChange={(e) => setAtsBoard(e.target.value)}
+                        placeholder="e.g. vercel, scaleai, replit"
+                        style={{ width: "100%", padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6 }}
+                        required
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={scanning}
+                      style={{ padding: 10, backgroundColor: "#27272a", color: C.text, border: "none", borderRadius: 6, cursor: "pointer", fontWeight: 600 }}
+                    >
+                      Scan Single Board
+                    </button>
+                  </form>
+                </div>
+
+                {/* Manual Job Import */}
+                <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 20 }}>
+                  <h3 style={{ fontSize: 15, fontWeight: 600, marginBottom: 12 }}>Manual Job Import & Scoring</h3>
+                  <form onSubmit={handleManualImport} style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                    <div style={{ display: "flex", gap: 10 }}>
+                      <input
+                        type="text"
+                        placeholder="Company Name"
+                        value={manualComp}
+                        onChange={(e) => setManualComp(e.target.value)}
+                        style={{ flex: 1, padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6 }}
+                        required
+                      />
+                      <input
+                        type="text"
+                        placeholder="Internship Title"
+                        value={manualTitle}
+                        onChange={(e) => setManualTitle(e.target.value)}
+                        style={{ flex: 1, padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6 }}
+                        required
+                      />
+                    </div>
+                    <div style={{ display: "flex", gap: 10 }}>
+                      <input
+                        type="text"
+                        placeholder="Location (e.g. Mumbai, Remote India)"
+                        value={manualLoc}
+                        onChange={(e) => setManualLoc(e.target.value)}
+                        style={{ flex: 1, padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6 }}
+                      />
+                      <input
+                        type="number"
+                        placeholder="Monthly Stipend (INR, leave blank if unknown)"
+                        value={manualStipend}
+                        onChange={(e) => setManualStipend(e.target.value)}
+                        style={{ flex: 1, padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6 }}
+                      />
+                    </div>
+                    <textarea
+                      placeholder="Paste Job Description / Requirements..."
+                      value={manualDesc}
+                      onChange={(e) => setManualDesc(e.target.value)}
+                      rows={3}
+                      style={{ width: "100%", padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6 }}
+                      required
+                    />
+                    <button
+                      type="submit"
+                      style={{ padding: 10, backgroundColor: C.indigo, color: "#fff", border: "none", borderRadius: 6, cursor: "pointer", fontWeight: 600 }}
+                    >
+                      Import & Score Job
+                    </button>
+                    {manualMsg && <div style={{ fontSize: 12, color: C.green }}>{manualMsg}</div>}
+                  </form>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 3: JOB INBOX */}
+          {tab === "inbox" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+              {/* Filter Tabs */}
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", borderBottom: `1px solid ${C.border}`, paddingBottom: 12 }}>
+                {[
+                  { id: "all_vacancies", label: "All Vacancies", count: matches.length },
+                  { id: "recommended", label: "Recommended Matches", count: matches.filter((m) => m.eligibility_status === "eligible").length },
+                  { id: "review", label: "Needs Review", count: matches.filter((m) => m.eligibility_status === "review").length },
+                  { id: "approved", label: "Approved for Prep", count: matches.filter((m) => m.candidate_decision === "approved").length },
+                  { id: "rejected", label: "Rejected", count: matches.filter((m) => m.candidate_decision === "rejected").length },
+                  { id: "excluded", label: "Excluded Roles", count: matches.filter((m) => m.eligibility_status === "excluded").length },
+                ].map((f) => (
+                  <button
+                    key={f.id}
+                    onClick={() => setInboxFilter(f.id)}
+                    style={{
+                      padding: "8px 14px",
+                      borderRadius: 6,
+                      backgroundColor: inboxFilter === f.id ? C.indigo : "#27272a",
+                      color: inboxFilter === f.id ? "#fff" : C.muted,
+                      border: "none",
+                      fontSize: 13,
+                      fontWeight: 600,
+                      cursor: "pointer",
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 6,
+                    }}
+                  >
+                    <span>{f.label}</span>
+                    <span style={{ fontSize: 11, padding: "2px 6px", borderRadius: 10, backgroundColor: "#09090b" }}>{f.count}</span>
+                  </button>
+                ))}
+              </div>
+
+              {/* Vacancies List */}
+              {filteredMatches.length === 0 ? (
+                <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 32, textAlign: "center" }}>
+                  <Inbox size={40} color={C.muted} style={{ margin: "0 auto 12px auto" }} />
+                  <h3 style={{ fontSize: 16, fontWeight: 600, margin: "0 0 6px 0" }}>No internships found under this filter</h3>
+                  <p style={{ color: C.muted, fontSize: 13, marginBottom: 16 }}>
+                    Try switching filters or scanning more companies using Live Discovery.
+                  </p>
+                  <button
+                    onClick={() => {
+                      setTab("discovery");
+                      handleStartAutomaticDiscovery();
+                    }}
+                    style={{ padding: "8px 16px", backgroundColor: C.indigo, color: "#fff", border: "none", borderRadius: 6, cursor: "pointer", fontWeight: 600 }}
+                  >
+                    Scan More Companies
+                  </button>
+                </div>
+              ) : (
+                <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                  {filteredMatches.map((m) => (
+                    <div
+                      key={m.id}
+                      style={{
+                        backgroundColor: C.surface,
+                        border: `1px solid ${C.border}`,
+                        borderRadius: 8,
+                        padding: 18,
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 12,
+                      }}
+                    >
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 12 }}>
+                        <div>
+                          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
+                            <span style={{ fontWeight: 700, fontSize: 16 }}>{m.job_title}</span>
+                            <span
+                              style={{
+                                fontSize: 11,
+                                padding: "2px 8px",
+                                borderRadius: 4,
+                                backgroundColor:
+                                  m.eligibility_status === "eligible"
+                                    ? "#22c55e22"
+                                    : m.eligibility_status === "review"
+                                    ? "#f59e0b22"
+                                    : "#ef444422",
+                                color:
+                                  m.eligibility_status === "eligible"
+                                    ? C.green
+                                    : m.eligibility_status === "review"
+                                    ? C.amber
+                                    : C.red,
+                                fontWeight: 600,
+                              }}
+                            >
+                              {m.eligibility_status.toUpperCase()}
+                            </span>
+                            {m.candidate_decision && (
+                              <span style={{ fontSize: 11, padding: "2px 8px", borderRadius: 4, backgroundColor: "#6366f122", color: C.indigo, fontWeight: 600 }}>
+                                DECISION: {m.candidate_decision.toUpperCase()}
+                              </span>
+                            )}
+                          </div>
+                          <div style={{ fontSize: 13, color: C.muted, display: "flex", alignItems: "center", gap: 16 }}>
+                            <span>Company: <strong>{m.company_name}</strong></span>
+                            <span>Location: {m.location_text || "unknown"}</span>
+                            <span>Stipend: {m.stipend_min ? `₹${m.stipend_min}/mo` : "Unknown / Unspecified"}</span>
+                          </div>
+                        </div>
+
+                        {/* Match Score & Action Buttons */}
+                        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                          <div style={{ textAlign: "right" }}>
+                            <div style={{ fontSize: 11, color: C.muted }}>Fit Score</div>
+                            <div style={{ fontSize: 20, fontWeight: 800, color: m.fit_score >= 50 ? C.green : C.amber }}>
+                              {m.fit_score.toFixed(1)}%
+                            </div>
+                          </div>
+                          <div style={{ display: "flex", gap: 6 }}>
+                            <button
+                              onClick={() => handleDecision(m.id, "approved")}
+                              style={{
+                                padding: "6px 12px",
+                                backgroundColor: m.candidate_decision === "approved" ? C.green : "#27272a",
+                                color: "#fff",
+                                border: "none",
+                                borderRadius: 6,
+                                cursor: "pointer",
+                                fontSize: 12,
+                                fontWeight: 600,
+                              }}
+                            >
+                              Approve for Prep
+                            </button>
+                            <button
+                              onClick={() => handleDecision(m.id, "rejected")}
+                              style={{
+                                padding: "6px 12px",
+                                backgroundColor: m.candidate_decision === "rejected" ? C.red : "#27272a",
+                                color: "#fff",
+                                border: "none",
+                                borderRadius: 6,
+                                cursor: "pointer",
+                                fontSize: 12,
+                                fontWeight: 600,
+                              }}
+                            >
+                              Reject
+                            </button>
+                            {m.apply_url && (
+                              <a
+                                href={m.apply_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                style={{
+                                  padding: "6px 10px",
+                                  backgroundColor: "#27272a",
+                                  color: C.indigo,
+                                  borderRadius: 6,
+                                  display: "flex",
+                                  alignItems: "center",
+                                  gap: 4,
+                                  textDecoration: "none",
+                                  fontSize: 12,
+                                }}
+                              >
+                                <span>Posting</span>
+                                <ExternalLink size={12} />
+                              </a>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Explanation Snippets */}
+                      <div style={{ fontSize: 12, color: C.muted, display: "flex", flexDirection: "column", gap: 4, borderTop: `1px solid ${C.border}`, paddingTop: 10 }}>
+                        <div>
+                          <strong>Matching Skills:</strong>{" "}
+                          {m.explanation.matched_skills.length > 0 ? (
+                            <span style={{ color: C.green }}>{m.explanation.matched_skills.join(", ")}</span>
+                          ) : (
+                            <span>None extracted from profile</span>
+                          )}
+                        </div>
+                        {m.explanation.gaps.length > 0 && (
+                          <div>
+                            <strong>Skill Gaps:</strong> <span style={{ color: C.amber }}>{m.explanation.gaps.join(", ")}</span>
+                          </div>
+                        )}
+                        {m.explanation.exclusion_reasons.length > 0 && (
+                          <div>
+                            <strong>Exclusion Reasons:</strong> <span style={{ color: C.red }}>{m.explanation.exclusion_reasons.join("; ")}</span>
+                          </div>
+                        )}
+                        {m.explanation.unknowns.length > 0 && (
+                          <div>
+                            <strong>Manual Review Flags:</strong> <span style={{ color: C.muted }}>{m.explanation.unknowns.join("; ")}</span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  ))}
                 </div>
               )}
             </div>
           )}
 
-          {!loading && tab === "companies" && (
-            <div style={cardStyle}>
-              <h2 style={{ marginTop: 0, fontSize: 16 }}>Company Intelligence</h2>
-              <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
-                <input placeholder="Company Name" value={compName} onChange={(e) => setCompName(e.target.value)} style={{ padding: 8, background: C.bg, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6 }} />
-                <input placeholder="Official Domain" value={compDomain} onChange={(e) => setCompDomain(e.target.value)} style={{ padding: 8, background: C.bg, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6 }} />
-                <button
-                  onClick={() =>
-                    void createCompany({ name: compName, official_domain: compDomain || undefined, verification_status: "verified", evidence_summary: "Verified via official careers page" }).then((c) => {
-                      setLastCompId(c.id);
-                      setCompName("");
-                      setCompDomain("");
-                    })
-                  }
-                  style={{ padding: "8px 14px", background: C.indigo, color: "#fff", border: "none", borderRadius: 6, cursor: "pointer" }}
-                >
-                  Add Verified Company
-                </button>
+          {/* TAB 4: APPLICATION QUEUE */}
+          {tab === "queue" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+              <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 20 }}>
+                <h2 style={{ fontSize: 18, fontWeight: 700, margin: "0 0 6px 0" }}>Application Preparation Queue</h2>
+                <p style={{ color: C.muted, fontSize: 13, margin: 0 }}>
+                  Approved internships ready for AI application package drafting, cover letter preparation, and review.
+                </p>
+                {queueActionMsg && <div style={{ marginTop: 10, fontSize: 13, color: C.green }}>{queueActionMsg}</div>}
               </div>
-              {lastCompId && <p style={{ color: C.green, fontSize: 13 }}>Saved Company #{lastCompId}</p>}
+
+              {approvedMatches.length === 0 ? (
+                <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 32, textAlign: "center" }}>
+                  <Briefcase size={40} color={C.muted} style={{ margin: "0 auto 12px auto" }} />
+                  <h3 style={{ fontSize: 16, fontWeight: 600, margin: "0 0 6px 0" }}>Application Queue is empty</h3>
+                  <p style={{ color: C.muted, fontSize: 13, marginBottom: 16 }}>
+                    Approve internships from Job Inbox to automatically send them here for AI package preparation.
+                  </p>
+                  <button
+                    onClick={() => setTab("inbox")}
+                    style={{ padding: "8px 16px", backgroundColor: C.indigo, color: "#fff", border: "none", borderRadius: 6, cursor: "pointer", fontWeight: 600 }}
+                  >
+                    Go to Job Inbox
+                  </button>
+                </div>
+              ) : (
+                <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+                  {approvedMatches.map((m) => {
+                    const existingPkg = packages.find((p) => p.job_id === m.job_id);
+                    return (
+                      <div key={m.id} style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 20, display: "flex", flexDirection: "column", gap: 14 }}>
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 10 }}>
+                          <div>
+                            <div style={{ fontSize: 16, fontWeight: 700 }}>{m.job_title}</div>
+                            <div style={{ fontSize: 13, color: C.muted }}>Company: {m.company_name} | Location: {m.location_text}</div>
+                          </div>
+                          <div style={{ display: "flex", gap: 8 }}>
+                            <button
+                              onClick={() => handleGeneratePackage(m.job_id)}
+                              disabled={generatingPkgId === m.job_id}
+                              style={{
+                                padding: "8px 14px",
+                                backgroundColor: C.indigo,
+                                color: "#fff",
+                                border: "none",
+                                borderRadius: 6,
+                                cursor: "pointer",
+                                fontSize: 13,
+                                fontWeight: 600,
+                              }}
+                            >
+                              {generatingPkgId === m.job_id ? "Generating..." : existingPkg ? "Regenerate Package" : "Generate Application Package"}
+                            </button>
+                            {m.apply_url && (
+                              <a
+                                href={m.apply_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                style={{ padding: "8px 12px", backgroundColor: "#27272a", color: C.indigo, borderRadius: 6, display: "flex", alignItems: "center", gap: 4, textDecoration: "none", fontSize: 13 }}
+                              >
+                                <span>Official Apply Link</span>
+                                <ExternalLink size={12} />
+                              </a>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Existing Package Details */}
+                        {existingPkg && (
+                          <div style={{ backgroundColor: "#09090b", border: `1px solid ${C.border}`, borderRadius: 6, padding: 14, display: "flex", flexDirection: "column", gap: 10 }}>
+                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 12 }}>
+                              <span style={{ color: C.muted }}>
+                                Model Used: <strong>{existingPkg.draft.model_id || "deterministic_template_v1"}</strong> | Revision: #{existingPkg.package_revision}
+                              </span>
+                              <span style={{ color: existingPkg.status === "ready_for_manual" ? C.green : C.amber, fontWeight: 600 }}>
+                                STATUS: {existingPkg.status.toUpperCase()}
+                              </span>
+                            </div>
+
+                            {/* Editable Cover Letter Draft */}
+                            {editingLetter && editingLetter.id === existingPkg.id ? (
+                              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                                <textarea
+                                  value={editingLetter.text}
+                                  onChange={(e) => setEditingLetter({ id: existingPkg.id, text: e.target.value })}
+                                  rows={6}
+                                  style={{ width: "100%", padding: 10, backgroundColor: "#18181b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6 }}
+                                />
+                                <div style={{ display: "flex", gap: 8 }}>
+                                  <button
+                                    onClick={() => handleSavePackageDraft(existingPkg.id, editingLetter.text)}
+                                    style={{ padding: "6px 12px", backgroundColor: C.green, color: "#fff", border: "none", borderRadius: 4, cursor: "pointer", fontSize: 12, fontWeight: 600 }}
+                                  >
+                                    Save Edits & Revalidate
+                                  </button>
+                                  <button
+                                    onClick={() => setEditingLetter(null)}
+                                    style={{ padding: "6px 12px", backgroundColor: "#27272a", color: C.text, border: "none", borderRadius: 4, cursor: "pointer", fontSize: 12 }}
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                              </div>
+                            ) : (
+                              <div>
+                                <div style={{ fontSize: 12, color: C.muted, marginBottom: 4 }}>Cover Letter Note:</div>
+                                <div style={{ whiteSpace: "pre-wrap", fontSize: 13, backgroundColor: "#18181b", padding: 12, borderRadius: 6, maxHeight: 150, overflowY: "auto" }}>
+                                  {existingPkg.draft.cover_letter}
+                                </div>
+                                <div style={{ marginTop: 8, display: "flex", gap: 8 }}>
+                                  <button
+                                    onClick={() => setEditingLetter({ id: existingPkg.id, text: existingPkg.draft.cover_letter })}
+                                    style={{ padding: "4px 10px", backgroundColor: "#27272a", color: C.text, border: "none", borderRadius: 4, cursor: "pointer", fontSize: 12 }}
+                                  >
+                                    Edit Cover Letter
+                                  </button>
+                                  <button
+                                    onClick={() => {
+                                      navigator.clipboard.writeText(existingPkg.draft.cover_letter);
+                                      alert("Cover letter copied to clipboard!");
+                                    }}
+                                    style={{ padding: "4px 10px", backgroundColor: "#27272a", color: C.text, border: "none", borderRadius: 4, cursor: "pointer", fontSize: 12 }}
+                                  >
+                                    Copy Letter
+                                  </button>
+                                  <button
+                                    onClick={() => handleApprovePackage(existingPkg)}
+                                    style={{ padding: "4px 10px", backgroundColor: C.green, color: "#fff", border: "none", borderRadius: 4, cursor: "pointer", fontSize: 12, fontWeight: 600 }}
+                                  >
+                                    Approve Package
+                                  </button>
+                                  <button
+                                    onClick={() => handleExecuteApplication(existingPkg, true)}
+                                    style={{ padding: "4px 10px", backgroundColor: C.indigo, color: "#fff", border: "none", borderRadius: 4, cursor: "pointer", fontSize: 12, fontWeight: 600 }}
+                                  >
+                                    Manual Apply Handoff
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
 
-          {!loading && tab === "outreach" && (
-            <div style={cardStyle}>
-              <h2 style={{ marginTop: 0, fontSize: 16 }}>Outreach Centre (Manual LinkedIn & Drafts)</h2>
-              <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
-                <input placeholder="Contact Name" value={contactName} onChange={(e) => setContactName(e.target.value)} style={{ padding: 8, background: C.bg, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6 }} />
-                <input placeholder="Verified Hiring Email" value={contactEmail} onChange={(e) => setContactEmail(e.target.value)} style={{ padding: 8, background: C.bg, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6 }} />
-                <button
-                  disabled={!lastCompId}
-                  onClick={() =>
-                    lastCompId &&
-                    void createContact({ company_id: lastCompId, full_name: contactName, role_title: "Hiring Lead", email: contactEmail || undefined, is_verified_hiring_contact: true }).then((ct) =>
-                      setLastContactId(ct.id)
-                    )
-                  }
-                  style={{ padding: "8px 14px", background: C.surface, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6, cursor: "pointer" }}
+          {/* TAB 5: COMPANIES */}
+          {tab === "companies" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+              <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 20, display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
+                <div>
+                  <h2 style={{ fontSize: 18, fontWeight: 700, margin: "0 0 6px 0" }}>Discovered & Verified Companies ({companies.length})</h2>
+                  <p style={{ color: C.muted, fontSize: 13, margin: 0 }}>
+                    Automatically tracked companies from genuine discovery scans.
+                  </p>
+                </div>
+                {/* Manual Company Add */}
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!newCompName) return;
+                    await createCompany({
+                      name: newCompName,
+                      official_domain: newCompDomain || undefined,
+                      verification_status: "verified",
+                      evidence_summary: "Manually registered verified company",
+                    });
+                    setNewCompName("");
+                    setNewCompDomain("");
+                    await loadAll();
+                  }}
+                  style={{ display: "flex", gap: 8 }}
                 >
-                  Add Contact
-                </button>
-                <button
-                  disabled={!lastCompId || !lastContactId}
-                  onClick={() =>
-                    lastCompId &&
-                    lastContactId &&
-                    void createOutreachDraft({ company_id: lastCompId, contact_id: lastContactId, channel: "linkedin_manual", outreach_type: "speculative" }).then((d) =>
-                      setOutreachDraft(d.body_text)
-                    )
-                  }
-                  style={{ padding: "8px 14px", background: C.indigo, color: "#fff", border: "none", borderRadius: 6, cursor: "pointer" }}
-                >
-                  Generate LinkedIn Draft
-                </button>
+                  <input
+                    type="text"
+                    placeholder="Company Name"
+                    value={newCompName}
+                    onChange={(e) => setNewCompName(e.target.value)}
+                    style={{ padding: "6px 10px", backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6, fontSize: 13 }}
+                    required
+                  />
+                  <input
+                    type="text"
+                    placeholder="Domain (e.g. vercel.com)"
+                    value={newCompDomain}
+                    onChange={(e) => setNewCompDomain(e.target.value)}
+                    style={{ padding: "6px 10px", backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6, fontSize: 13 }}
+                  />
+                  <button type="submit" style={{ padding: "6px 12px", backgroundColor: C.indigo, color: "#fff", border: "none", borderRadius: 6, cursor: "pointer", fontSize: 13, fontWeight: 600 }}>
+                    Add
+                  </button>
+                </form>
               </div>
-              {outreachDraft && <pre style={{ background: C.bg, padding: 12, borderRadius: 6, whiteSpace: "pre-wrap", fontSize: 13 }}>{outreachDraft}</pre>}
+
+              {companies.length === 0 ? (
+                <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 32, textAlign: "center" }}>
+                  <Building2 size={40} color={C.muted} style={{ margin: "0 auto 12px auto" }} />
+                  <h3 style={{ fontSize: 16, fontWeight: 600, margin: "0 0 6px 0" }}>No companies recorded yet</h3>
+                  <p style={{ color: C.muted, fontSize: 13 }}>Run Live Discovery to automatically populate verified employers.</p>
+                </div>
+              ) : (
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(320px, 1fr))", gap: 14 }}>
+                  {companies.map((c) => (
+                    <div key={c.id} style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 16, display: "flex", flexDirection: "column", gap: 10 }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+                        <div>
+                          <div style={{ fontWeight: 700, fontSize: 15 }}>{c.name}</div>
+                          <div style={{ fontSize: 12, color: C.muted }}>Domain: {c.official_domain || "unknown"}</div>
+                        </div>
+                        <span style={{ fontSize: 11, padding: "2px 6px", borderRadius: 4, backgroundColor: "#22c55e22", color: C.green, fontWeight: 600 }}>
+                          {c.verification_status.toUpperCase()}
+                        </span>
+                      </div>
+                      <div style={{ fontSize: 12, color: C.muted, backgroundColor: "#09090b", padding: 8, borderRadius: 4 }}>
+                        {c.evidence_summary || "Automated discovery verified record."}
+                      </div>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                        {c.careers_url ? (
+                          <a href={c.careers_url} target="_blank" rel="noreferrer" style={{ color: C.indigo, fontSize: 12, display: "flex", alignItems: "center", gap: 4 }}>
+                            <span>Careers Page</span>
+                            <ExternalLink size={11} />
+                          </a>
+                        ) : <div />}
+                        <button
+                          onClick={() => handleResearchCompany(c.id)}
+                          disabled={researchingCompId === c.id}
+                          style={{ padding: "4px 10px", backgroundColor: "#27272a", color: C.text, border: "none", borderRadius: 4, cursor: "pointer", fontSize: 12, fontWeight: 600 }}
+                        >
+                          {researchingCompId === c.id ? "Researching..." : "Research Company"}
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
-          {!loading && tab === "tracker" && (
-            <div style={cardStyle}>
-              <h2 style={{ marginTop: 0, fontSize: 16 }}>Application Tracker</h2>
-              <p style={{ fontSize: 13, color: C.muted }}>
-                Confirmed Applications: {analytics?.confirmed_applications ?? 0} | Unconfirmed: {analytics?.unconfirmed_attempts ?? 0} | Dry-Run: {analytics?.dry_run_attempts ?? 0}
-              </p>
-            </div>
-          )}
+          {/* TAB 6: OUTREACH */}
+          {tab === "outreach" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+              <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 20 }}>
+                <h2 style={{ fontSize: 18, fontWeight: 700, margin: "0 0 6px 0" }}>Personalized Outreach & Message Generation</h2>
+                <p style={{ color: C.muted, fontSize: 13, margin: 0 }}>
+                  Generate customized LinkedIn or email messages to verified recruiting contacts and founders.
+                </p>
+                {outreachGenMsg && <div style={{ marginTop: 10, fontSize: 13, color: C.green }}>{outreachGenMsg}</div>}
+              </div>
 
-          {!loading && tab === "settings" && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-              <div style={cardStyle}>
-                <h2 style={{ marginTop: 0, fontSize: 16 }}>Job Search Preferences</h2>
-                {prefs && (
-                  <div style={{ display: "flex", flexDirection: "column", gap: 10, maxWidth: 460 }}>
-                    <label style={{ fontSize: 13 }}>
-                      Minimum Monthly Stipend (INR):{" "}
-                      <input
-                        type="number"
-                        value={prefs.min_stipend_amount ?? 7000}
-                        onChange={(e) => setPrefs({ ...prefs, min_stipend_amount: Number(e.target.value) })}
-                        style={{ padding: 6, background: C.bg, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6 }}
-                      />
-                    </label>
-                    <label style={{ fontSize: 13 }}>
-                      <input
-                        type="checkbox"
-                        checked={prefs.flag_unknown_stipend}
-                        onChange={(e) => setPrefs({ ...prefs, flag_unknown_stipend: e.target.checked })}
-                      />{" "}
-                      Include unknown stipends under Needs Review
-                    </label>
-                    <button
-                      onClick={() => void updatePreferences(prefs).then(() => loadAll())}
-                      style={{ padding: "8px 14px", background: C.indigo, color: "#fff", border: "none", borderRadius: 6, cursor: "pointer", fontWeight: 600 }}
+              {/* Outreach Form */}
+              <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 20, display: "flex", flexDirection: "column", gap: 14 }}>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
+                  <div>
+                    <label style={{ fontSize: 12, color: C.muted, display: "block", marginBottom: 4 }}>Target Company</label>
+                    <select
+                      value={selectedCompId || ""}
+                      onChange={async (e) => {
+                        const cid = parseInt(e.target.value, 10);
+                        setSelectedCompId(cid || null);
+                        if (cid) {
+                          const cts = await fetchContacts(cid);
+                          setContacts(cts);
+                          if (cts.length > 0) setSelectedContactId(cts[0].id);
+                        }
+                      }}
+                      style={{ width: "100%", padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6 }}
                     >
-                      Save Preferences
-                    </button>
+                      <option value="">Select Company...</option>
+                      {companies.map((c) => (
+                        <option key={c.id} value={c.id}>{c.name}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label style={{ fontSize: 12, color: C.muted, display: "block", marginBottom: 4 }}>Verified Hiring Contact</label>
+                    <select
+                      value={selectedContactId || ""}
+                      onChange={(e) => setSelectedContactId(parseInt(e.target.value, 10) || null)}
+                      style={{ width: "100%", padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6 }}
+                    >
+                      {contacts.length === 0 ? (
+                        <option value="">No contacts found (Click Research Company first)</option>
+                      ) : (
+                        contacts.map((ct) => (
+                          <option key={ct.id} value={ct.id}>
+                            {ct.full_name} ({ct.role_title})
+                          </option>
+                        ))
+                      )}
+                    </select>
+                  </div>
+                </div>
+
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
+                  <div>
+                    <label style={{ fontSize: 12, color: C.muted, display: "block", marginBottom: 4 }}>Channel</label>
+                    <select
+                      value={outreachChannel}
+                      onChange={(e) => setOutreachChannel(e.target.value as any)}
+                      style={{ width: "100%", padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6 }}
+                    >
+                      <option value="linkedin_manual">LinkedIn Message (Manual)</option>
+                      <option value="email_draft">Email Draft</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label style={{ fontSize: 12, color: C.muted, display: "block", marginBottom: 4 }}>Outreach Type</label>
+                    <select
+                      value={outreachType}
+                      onChange={(e) => setOutreachType(e.target.value as any)}
+                      style={{ width: "100%", padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6 }}
+                    >
+                      <option value="speculative">Speculative Inquiry</option>
+                      <option value="post_application">Follow-up After Application</option>
+                    </select>
+                  </div>
+                </div>
+
+                <button
+                  onClick={handleGenerateOutreach}
+                  style={{ padding: "10px 16px", backgroundColor: C.indigo, color: "#fff", border: "none", borderRadius: 6, cursor: "pointer", fontWeight: 600, alignSelf: "flex-start" }}
+                >
+                  Generate Personalized Draft
+                </button>
+              </div>
+
+              {/* Saved Outreach Drafts */}
+              <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 20 }}>
+                <h3 style={{ fontSize: 16, fontWeight: 600, marginBottom: 12 }}>Saved Outreach Drafts ({outreachDrafts.length})</h3>
+                {outreachDrafts.length === 0 ? (
+                  <div style={{ color: C.muted, fontSize: 13 }}>No drafts created yet.</div>
+                ) : (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                    {outreachDrafts.map((d) => (
+                      <div key={d.id} style={{ backgroundColor: "#09090b", border: `1px solid ${C.border}`, borderRadius: 6, padding: 14, display: "flex", flexDirection: "column", gap: 8 }}>
+                        <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}>
+                          <span style={{ color: C.muted }}>
+                            Channel: <strong>{d.channel}</strong> | Type: {d.outreach_type}
+                          </span>
+                          <span style={{ color: C.green, fontWeight: 600 }}>STATUS: {d.status.toUpperCase()}</span>
+                        </div>
+                        {d.subject && <div style={{ fontWeight: 600, fontSize: 14 }}>Subject: {d.subject}</div>}
+                        <div style={{ whiteSpace: "pre-wrap", fontSize: 13, backgroundColor: "#18181b", padding: 10, borderRadius: 4 }}>
+                          {d.body_text}
+                        </div>
+                        <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
+                          <button
+                            onClick={() => {
+                              navigator.clipboard.writeText(d.body_text);
+                              alert("Draft message copied to clipboard!");
+                            }}
+                            style={{ padding: "4px 10px", backgroundColor: "#27272a", color: C.text, border: "none", borderRadius: 4, cursor: "pointer", fontSize: 12 }}
+                          >
+                            Copy Draft
+                          </button>
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 )}
               </div>
+            </div>
+          )}
 
-              <div style={cardStyle}>
-                <h3 style={{ marginTop: 0, fontSize: 14 }}>Configured ATS Sources ({sources.length})</h3>
-                <div style={{ display: "flex", gap: 8, marginBottom: 10 }}>
-                  <select value={newSrcName} onChange={(e) => setNewSrcName(e.target.value)} style={{ padding: 6, background: C.bg, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6 }}>
-                    <option value="greenhouse">greenhouse</option>
-                    <option value="lever">lever</option>
-                    <option value="ashby">ashby</option>
+          {/* TAB 7: TRACKER */}
+          {tab === "tracker" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+              <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 20 }}>
+                <h2 style={{ fontSize: 18, fontWeight: 700, margin: "0 0 6px 0" }}>Internship Application Tracker</h2>
+                <p style={{ color: C.muted, fontSize: 13, margin: 0 }}>
+                  Track your approved applications from preparation through assessment, interviews, and offers.
+                </p>
+              </div>
+
+              {trackerItems.length === 0 ? (
+                <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 32, textAlign: "center" }}>
+                  <CheckCircle2 size={40} color={C.muted} style={{ margin: "0 auto 12px auto" }} />
+                  <h3 style={{ fontSize: 16, fontWeight: 600, margin: "0 0 6px 0" }}>No applications tracked yet</h3>
+                  <p style={{ color: C.muted, fontSize: 13 }}>Approve vacancies in Job Inbox to start tracking applications here.</p>
+                </div>
+              ) : (
+                <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, overflow: "hidden" }}>
+                  <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13, textAlign: "left" }}>
+                    <thead>
+                      <tr style={{ backgroundColor: "#27272a", color: C.muted, borderBottom: `1px solid ${C.border}` }}>
+                        <th style={{ padding: "12px 16px" }}>Company</th>
+                        <th style={{ padding: "12px 16px" }}>Internship</th>
+                        <th style={{ padding: "12px 16px" }}>Current Status</th>
+                        <th style={{ padding: "12px 16px" }}>Outreach</th>
+                        <th style={{ padding: "12px 16px" }}>Actions / Update</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {trackerItems.map((item) => (
+                        <tr key={item.match_id} style={{ borderBottom: `1px solid ${C.border}` }}>
+                          <td style={{ padding: "14px 16px", fontWeight: 600 }}>{item.company_name}</td>
+                          <td style={{ padding: "14px 16px" }}>{item.job_title}</td>
+                          <td style={{ padding: "14px 16px" }}>
+                            <span style={{ padding: "4px 8px", borderRadius: 4, backgroundColor: "#6366f122", color: C.indigo, fontWeight: 600, fontSize: 12 }}>
+                              {item.status}
+                            </span>
+                          </td>
+                          <td style={{ padding: "14px 16px", color: C.muted }}>{item.outreach_status}</td>
+                          <td style={{ padding: "14px 16px" }}>
+                            <select
+                              value={item.status}
+                              onChange={(e) => handleUpdateTrackerStatus(item.match_id, e.target.value)}
+                              style={{ padding: "4px 8px", backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 4, fontSize: 12 }}
+                            >
+                              <option value="Shortlisted">Shortlisted</option>
+                              <option value="Preparing">Preparing</option>
+                              <option value="Ready for application">Ready for application</option>
+                              <option value="Applied manually — user reported">Applied manually — user reported</option>
+                              <option value="Independently confirmed application">Independently confirmed application</option>
+                              <option value="Contacted">Contacted</option>
+                              <option value="Response received">Response received</option>
+                              <option value="Assessment">Assessment</option>
+                              <option value="Interview">Interview</option>
+                              <option value="Rejected">Rejected</option>
+                              <option value="Offer">Offer</option>
+                            </select>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB 8: ANALYTICS */}
+          {tab === "analytics" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+              <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 20 }}>
+                <h2 style={{ fontSize: 18, fontWeight: 700, margin: "0 0 6px 0" }}>Matching & Pipeline Analytics</h2>
+                <p style={{ color: C.muted, fontSize: 13, margin: 0 }}>
+                  Deterministic heuristic scoring insights, skill gap trends, and execution telemetry.
+                </p>
+              </div>
+
+              {analytics && (
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 16 }}>
+                  <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 16 }}>
+                    <div style={{ color: C.muted, fontSize: 12 }}>Total Match Records</div>
+                    <div style={{ fontSize: 24, fontWeight: 700, marginTop: 4 }}>{analytics.total_matches}</div>
+                  </div>
+                  <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 16 }}>
+                    <div style={{ color: C.muted, fontSize: 12 }}>Eligible or Review Vacancies</div>
+                    <div style={{ fontSize: 24, fontWeight: 700, marginTop: 4, color: C.green }}>{analytics.eligible_or_review}</div>
+                  </div>
+                  <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 16 }}>
+                    <div style={{ color: C.muted, fontSize: 12 }}>Confirmed Applications</div>
+                    <div style={{ fontSize: 24, fontWeight: 700, marginTop: 4, color: C.blue }}>{analytics.confirmed_applications}</div>
+                  </div>
+                  <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 16 }}>
+                    <div style={{ color: C.muted, fontSize: 12 }}>Dry Run Simulated Submissions</div>
+                    <div style={{ fontSize: 24, fontWeight: 700, marginTop: 4, color: C.amber }}>{analytics.dry_run_attempts}</div>
+                  </div>
+                </div>
+              )}
+
+              {/* Skill Gaps Breakdown */}
+              <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 20 }}>
+                <h3 style={{ fontSize: 16, fontWeight: 600, marginBottom: 12 }}>Top Missing Skills Across Discovered Internships</h3>
+                {analytics?.top_skill_gaps && analytics.top_skill_gaps.length > 0 ? (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                    {analytics.top_skill_gaps.map(([skill, count]) => (
+                      <div key={skill} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "8px 12px", backgroundColor: "#09090b", borderRadius: 4 }}>
+                        <span style={{ fontWeight: 600 }}>{skill}</span>
+                        <span style={{ color: C.amber, fontSize: 12 }}>{count} roles requiring this</span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div style={{ color: C.muted, fontSize: 13 }}>No skill gaps identified yet.</div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* TAB 9: CANDIDATE PROFILE */}
+          {tab === "profile" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+              <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 20 }}>
+                <h2 style={{ fontSize: 18, fontWeight: 700, margin: "0 0 6px 0" }}>Candidate Profile & Knowledge Base</h2>
+                <p style={{ color: C.muted, fontSize: 13, margin: 0 }}>
+                  Manage verified personal details, education, technical skills, and resume data for matching and package drafting.
+                </p>
+                {profMsg && <div style={{ marginTop: 10, fontSize: 13, color: C.green }}>{profMsg}</div>}
+              </div>
+
+              {/* Resume Upload Box */}
+              <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 20 }}>
+                <h3 style={{ fontSize: 15, fontWeight: 600, marginBottom: 10, display: "flex", alignItems: "center", gap: 8 }}>
+                  <Upload size={16} />
+                  <span>Resume Parsing & Extraction (PDF / DOCX)</span>
+                </h3>
+                <input
+                  type="file"
+                  accept=".pdf,.docx,.txt"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    setProfMsg("Parsing resume...");
+                    try {
+                      const res = await parseResumeFile(file);
+                      if (res.candidate_name) setProfName(res.candidate_name);
+                      if (res.email) setProfEmail(res.email);
+                      if (res.phone) setProfPhone(res.phone);
+                      if (res.city) setProfCity(res.city);
+                      for (const f of res.facts) {
+                        await createFact(f);
+                      }
+                      setProfMsg(`Resume parsed successfully! Extracted ${res.facts.length} facts.`);
+                      await loadAll();
+                    } catch (err) {
+                      setProfMsg("Resume parse failed: " + (err instanceof Error ? err.message : String(err)));
+                    }
+                  }}
+                  style={{ color: C.muted, fontSize: 13 }}
+                />
+              </div>
+
+              {/* Editable Personal Information */}
+              <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 20 }}>
+                <h3 style={{ fontSize: 15, fontWeight: 600, marginBottom: 12 }}>Personal Information</h3>
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    try {
+                      await updateProfile({
+                        display_name: profName,
+                        contact: { email: profEmail, phone: profPhone || null, city: profCity },
+                        is_synthetic: false,
+                      });
+                      setProfMsg("Personal information updated!");
+                      await loadAll();
+                    } catch (err) {
+                      setProfMsg("Update failed: " + (err instanceof Error ? err.message : String(err)));
+                    }
+                  }}
+                  style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}
+                >
+                  <div>
+                    <label style={{ fontSize: 12, color: C.muted, display: "block", marginBottom: 4 }}>Full Name</label>
+                    <input
+                      type="text"
+                      value={profName}
+                      onChange={(e) => setProfName(e.target.value)}
+                      style={{ width: "100%", padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6 }}
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label style={{ fontSize: 12, color: C.muted, display: "block", marginBottom: 4 }}>Email</label>
+                    <input
+                      type="email"
+                      value={profEmail}
+                      onChange={(e) => setProfEmail(e.target.value)}
+                      style={{ width: "100%", padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6 }}
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label style={{ fontSize: 12, color: C.muted, display: "block", marginBottom: 4 }}>Phone</label>
+                    <input
+                      type="text"
+                      value={profPhone}
+                      onChange={(e) => setProfPhone(e.target.value)}
+                      style={{ width: "100%", padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6 }}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ fontSize: 12, color: C.muted, display: "block", marginBottom: 4 }}>City</label>
+                    <input
+                      type="text"
+                      value={profCity}
+                      onChange={(e) => setProfCity(e.target.value)}
+                      style={{ width: "100%", padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6 }}
+                      required
+                    />
+                  </div>
+                  <button type="submit" style={{ gridColumn: "span 2", padding: "10px 16px", backgroundColor: C.indigo, color: "#fff", border: "none", borderRadius: 6, cursor: "pointer", fontWeight: 600 }}>
+                    Save Personal Profile
+                  </button>
+                </form>
+              </div>
+
+              {/* Verified Facts & Skills */}
+              <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 20 }}>
+                <h3 style={{ fontSize: 15, fontWeight: 600, marginBottom: 12 }}>Profile Knowledge Base Facts ({facts.length})</h3>
+                <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 16 }}>
+                  {facts.map((f) => (
+                    <div key={f.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "8px 12px", backgroundColor: "#09090b", borderRadius: 4 }}>
+                      <div>
+                        <span style={{ fontSize: 11, padding: "2px 6px", borderRadius: 4, backgroundColor: "#27272a", color: C.muted, marginRight: 8 }}>
+                          {f.category.toUpperCase()}
+                        </span>
+                        <strong>{f.fact_key}:</strong> <span>{f.value}</span>
+                      </div>
+                      <button
+                        onClick={async () => {
+                          await deleteFact(f.id);
+                          await loadAll();
+                        }}
+                        style={{ background: "none", border: "none", color: C.red, cursor: "pointer", padding: 4 }}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Add Fact */}
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!factKey || !factVal) return;
+                    await createFact({ category: factCat, fact_key: factKey, value: factVal });
+                    setFactKey("");
+                    setFactVal("");
+                    await loadAll();
+                  }}
+                  style={{ display: "flex", gap: 10 }}
+                >
+                  <select
+                    value={factCat}
+                    onChange={(e) => setFactCat(e.target.value)}
+                    style={{ padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6 }}
+                  >
+                    <option value="technical_skills">Technical Skills</option>
+                    <option value="education">Education</option>
+                    <option value="experience">Experience</option>
+                    <option value="projects">Projects</option>
+                    <option value="links">Links (GitHub / LinkedIn)</option>
                   </select>
-                  <input placeholder="Board Token" value={newSrcBoard} onChange={(e) => setNewSrcBoard(e.target.value)} style={{ padding: 6, background: C.bg, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6 }} />
-                  <button
-                    onClick={() => void upsertSource({ name: `${newSrcName}:${newSrcBoard}`, board_identifier: newSrcBoard, enabled: true }).then(() => { setNewSrcBoard(""); return loadAll(); })}
-                    style={{ padding: "6px 12px", background: C.indigo, color: "#fff", border: "none", borderRadius: 6, cursor: "pointer" }}
-                  >
-                    Add Source
+                  <input
+                    type="text"
+                    placeholder="Key (e.g. programming_languages, degree)"
+                    value={factKey}
+                    onChange={(e) => setFactKey(e.target.value)}
+                    style={{ flex: 1, padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6 }}
+                    required
+                  />
+                  <input
+                    type="text"
+                    placeholder="Value (e.g. Python, TypeScript, React)"
+                    value={factVal}
+                    onChange={(e) => setFactVal(e.target.value)}
+                    style={{ flex: 2, padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6 }}
+                    required
+                  />
+                  <button type="submit" style={{ padding: "8px 14px", backgroundColor: C.indigo, color: "#fff", border: "none", borderRadius: 6, cursor: "pointer", fontWeight: 600 }}>
+                    Add Fact
                   </button>
-                  <button
-                    onClick={() => void scanAllSources().then(() => loadAll())}
-                    style={{ padding: "6px 12px", background: C.green, color: "#000", border: "none", borderRadius: 6, cursor: "pointer", fontWeight: 600 }}
-                  >
-                    Scan All Enabled
-                  </button>
+                </form>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 10: SETTINGS */}
+          {tab === "settings" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 24 }}>
+              {/* Job Preferences Form */}
+              <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 24 }}>
+                <h2 style={{ fontSize: 18, fontWeight: 700, margin: "0 0 6px 0" }}>Job Preferences</h2>
+                <p style={{ color: C.muted, fontSize: 13, marginBottom: 20 }}>
+                  Configure domain filters, target locations, stipend floor, and freshness preferences.
+                </p>
+
+                {prefs && (
+                  <form onSubmit={handleSavePreferences} style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+                    {/* Target Internship Domains */}
+                    <div>
+                      <label style={{ fontSize: 13, fontWeight: 600, display: "block", marginBottom: 8 }}>Target Internship Domains</label>
+                      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))", gap: 8 }}>
+                        {[
+                          { id: "sde", label: "Software Engineering / SDE" },
+                          { id: "full_stack", label: "Full Stack Development" },
+                          { id: "frontend", label: "Frontend Development" },
+                          { id: "python_backend", label: "Python Development" },
+                          { id: "backend", label: "Backend Development" },
+                          { id: "genai_llm", label: "Generative AI" },
+                          { id: "llm_engineering", label: "LLM Engineering" },
+                          { id: "ai_engineering", label: "AI Engineering" },
+                          { id: "ai_automation", label: "AI Automation" },
+                          { id: "ml", label: "Machine Learning" },
+                          { id: "ai_research", label: "AI Research" },
+                          { id: "data_analytics", label: "Data Analytics" },
+                          { id: "data_science", label: "Data Science" },
+                          { id: "data_engineering", label: "Data Engineering" },
+                        ].map((domain) => {
+                          const checked = prefs.target_roles.includes(domain.id);
+                          return (
+                            <label
+                              key={domain.id}
+                              style={{
+                                display: "flex",
+                                alignItems: "center",
+                                gap: 8,
+                                padding: "8px 10px",
+                                backgroundColor: checked ? "#6366f122" : "#09090b",
+                                border: `1px solid ${checked ? C.indigo : C.border}`,
+                                borderRadius: 6,
+                                cursor: "pointer",
+                                fontSize: 13,
+                              }}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) => {
+                                  const updatedRoles = e.target.checked
+                                    ? [...prefs.target_roles, domain.id]
+                                    : prefs.target_roles.filter((r) => r !== domain.id);
+                                  setPrefs({ ...prefs, target_roles: updatedRoles });
+                                }}
+                              />
+                              <span>{domain.label}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Target Locations */}
+                    <div>
+                      <label style={{ fontSize: 13, fontWeight: 600, display: "block", marginBottom: 8 }}>Location Preferences</label>
+                      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))", gap: 8 }}>
+                        {[
+                          { id: "mumbai_onsite", label: "Mumbai onsite" },
+                          { id: "mumbai_hybrid", label: "Mumbai hybrid" },
+                          { id: "remote_india", label: "Remote India" },
+                          { id: "international_remote_india_eligible", label: "International remote (India-eligible)" },
+                        ].map((loc) => {
+                          const checked = prefs.allowed_locations.includes(loc.id);
+                          return (
+                            <label
+                              key={loc.id}
+                              style={{
+                                display: "flex",
+                                alignItems: "center",
+                                gap: 8,
+                                padding: "8px 10px",
+                                backgroundColor: checked ? "#6366f122" : "#09090b",
+                                border: `1px solid ${checked ? C.indigo : C.border}`,
+                                borderRadius: 6,
+                                cursor: "pointer",
+                                fontSize: 13,
+                              }}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) => {
+                                  const updatedLocs = e.target.checked
+                                    ? [...prefs.allowed_locations, loc.id]
+                                    : prefs.allowed_locations.filter((l) => l !== loc.id);
+                                  setPrefs({ ...prefs, allowed_locations: updatedLocs });
+                                }}
+                              />
+                              <span>{loc.label}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Stipend, Availability & Duration */}
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 14 }}>
+                      <div>
+                        <label style={{ fontSize: 12, color: C.muted, display: "block", marginBottom: 4 }}>Minimum Monthly Stipend (INR)</label>
+                        <input
+                          type="number"
+                          value={prefs.min_stipend_amount ?? 7000}
+                          onChange={(e) => setPrefs({ ...prefs, min_stipend_amount: parseInt(e.target.value, 10) || 0 })}
+                          style={{ width: "100%", padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6 }}
+                        />
+                      </div>
+                      <div>
+                        <label style={{ fontSize: 12, color: C.muted, display: "block", marginBottom: 4 }}>Internship Duration</label>
+                        <select
+                          value={prefs.internship_duration || "any"}
+                          onChange={(e) => setPrefs({ ...prefs, internship_duration: e.target.value })}
+                          style={{ width: "100%", padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6 }}
+                        >
+                          <option value="any">Any duration</option>
+                          <option value="2_months">2 months</option>
+                          <option value="3_months">3 months</option>
+                          <option value="6_months">6 months</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label style={{ fontSize: 12, color: C.muted, display: "block", marginBottom: 4 }}>Joining Availability</label>
+                        <select
+                          value={prefs.joining_availability || "immediate"}
+                          onChange={(e) => setPrefs({ ...prefs, joining_availability: e.target.value })}
+                          style={{ width: "100%", padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6 }}
+                        >
+                          <option value="immediate">Immediate</option>
+                          <option value="within_15_days">Within 15 days</option>
+                          <option value="within_30_days">Within 30 days</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label style={{ fontSize: 12, color: C.muted, display: "block", marginBottom: 4 }}>Posting Freshness</label>
+                        <select
+                          value={prefs.posting_freshness_days ?? 30}
+                          onChange={(e) => setPrefs({ ...prefs, posting_freshness_days: parseInt(e.target.value, 10) })}
+                          style={{ width: "100%", padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6 }}
+                        >
+                          <option value={7}>Last 7 days</option>
+                          <option value={14}>Last 14 days</option>
+                          <option value={30}>Last 30 days</option>
+                          <option value={60}>Last 60 days</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <button
+                      type="submit"
+                      style={{ padding: "10px 20px", backgroundColor: C.indigo, color: "#fff", border: "none", borderRadius: 6, cursor: "pointer", fontWeight: 600, alignSelf: "flex-start" }}
+                    >
+                      Save Preferences & Recalculate
+                    </button>
+                  </form>
+                )}
+              </div>
+
+              {/* AI & Cloud Model Configuration */}
+              <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 24 }}>
+                <h2 style={{ fontSize: 18, fontWeight: 700, margin: "0 0 6px 0" }}>AI Provider & Groq Configuration</h2>
+                <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                  <label style={{ display: "flex", alignItems: "center", gap: 10, cursor: "pointer", fontSize: 14 }}>
+                    <input
+                      type="checkbox"
+                      checked={cloudConsent}
+                      onChange={(e) => setCloudConsent(e.target.checked)}
+                      style={{ width: 16, height: 16 }}
+                    />
+                    <span>Explicit Cloud AI Consent (Allow Groq for application package & outreach generation)</span>
+                  </label>
+
+                  <div>
+                    <label style={{ fontSize: 12, color: C.muted, display: "block", marginBottom: 4 }}>Groq Model</label>
+                    <select
+                      value={selectedModel}
+                      onChange={(e) => setSelectedModel(e.target.value)}
+                      style={{ width: "100%", maxWidth: 400, padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6 }}
+                    >
+                      <option value="openai/gpt-oss-120b">openai/gpt-oss-120b (Complex generation)</option>
+                      <option value="openai/gpt-oss-20b">openai/gpt-oss-20b (Lighter generation)</option>
+                    </select>
+                  </div>
+
+                  <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                    <button
+                      onClick={async () => {
+                        setGroqTestMsg("Testing Groq API connection...");
+                        try {
+                          const res = await testGroqConnection();
+                          setGroqTestMsg(res.connected ? "Groq API connected successfully!" : `Connection failed: ${res.detail}`);
+                        } catch (err) {
+                          setGroqTestMsg("Error: " + (err instanceof Error ? err.message : String(err)));
+                        }
+                      }}
+                      style={{ padding: "8px 14px", backgroundColor: "#27272a", color: C.text, border: "none", borderRadius: 6, cursor: "pointer", fontSize: 13, fontWeight: 600 }}
+                    >
+                      Test Groq Connectivity
+                    </button>
+                    {groqTestMsg && <span style={{ fontSize: 13, color: groqTestMsg.includes("successfully") ? C.green : C.amber }}>{groqTestMsg}</span>}
+                  </div>
                 </div>
               </div>
+            </div>
+          )}
 
-              <div style={cardStyle}>
-                <h3 style={{ marginTop: 0, fontSize: 14 }}>AI Provider (Groq + Template Fallback)</h3>
-                <p style={{ fontSize: 13, color: C.muted }}>
-                  Default: {aiStatus?.default_provider ?? "deterministic_template_v1"} | Groq Configured: {aiStatus?.groq_configured ? "Yes" : "No"}
+          {/* TAB 11: ACTIVITY LOGS */}
+          {tab === "logs" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+              <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 20 }}>
+                <h2 style={{ fontSize: 18, fontWeight: 700, margin: "0 0 6px 0" }}>System Audit & Activity Logs</h2>
+                <p style={{ color: C.muted, fontSize: 13, margin: 0 }}>
+                  Chronological records of discovery scans, profile changes, and candidate decisions stored in PostgreSQL.
                 </p>
-                <button
-                  onClick={() => void testGroqConnection().then((r) => setGroqTestMsg(r.connected ? "Groq Connected (HTTP 200)" : r.detail || "Failed"))}
-                  style={{ padding: "6px 12px", background: C.surface, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6, cursor: "pointer" }}
-                >
-                  Test Groq Connection
-                </button>
-                {groqTestMsg && <p style={{ fontSize: 13, color: C.green }}>{groqTestMsg}</p>}
+              </div>
+
+              <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 16 }}>
+                {events.length === 0 ? (
+                  <div style={{ color: C.muted, fontSize: 13 }}>No log events received.</div>
+                ) : (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 6, fontFamily: "monospace", fontSize: 12 }}>
+                    {events.map((ev, i) => (
+                      <div key={i} style={{ padding: 8, backgroundColor: "#09090b", borderRadius: 4, color: C.muted }}>
+                        {ev}
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
           )}
 
-          {!loading && tab === "logs" && (
-            <div style={cardStyle}>
-              <h2 style={{ marginTop: 0, fontSize: 16 }}>Activity Logs (SSE)</h2>
-              {events.length === 0 ? <p style={{ color: C.muted, fontSize: 13 }}>No events yet.</p> : <ul>{events.map((e, i) => <li key={i} style={{ fontSize: 13 }}>{e}</li>)}</ul>}
-            </div>
-          )}
+          {/* TAB 12: SECURITY */}
+          {tab === "security" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+              <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 20 }}>
+                <h2 style={{ fontSize: 18, fontWeight: 700, margin: "0 0 6px 0" }}>Security & Privacy Controls</h2>
+                <p style={{ color: C.muted, fontSize: 13, margin: 0 }}>
+                  Verification status of local encryption, CSRF protection, and outbound execution kill switches.
+                </p>
+              </div>
 
-          {!loading && tab === "security" && (
-            <div style={cardStyle}>
-              <h2 style={{ marginTop: 0, fontSize: 16 }}>Security Centre</h2>
-              <p style={{ fontSize: 13 }}>DRY_RUN: {summary?.controls.dry_run !== false ? "ENABLED" : "DISABLED"}</p>
-              <p style={{ fontSize: 13 }}>Outbound Kill Switch: {summary?.controls.outbound_kill_switch !== false ? "ACTIVE" : "INACTIVE"}</p>
-              <p style={{ fontSize: 13, color: C.muted }}>Gmail OAuth: Awaiting user-provided Google desktop credentials.</p>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: 16 }}>
+                <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 20 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
+                    <ShieldCheck size={20} color={C.green} />
+                    <span style={{ fontWeight: 600 }}>Local AES-256-GCM Encryption</span>
+                  </div>
+                  <p style={{ fontSize: 12, color: C.muted }}>All candidate contact details, phone, and resume facts are encrypted at rest.</p>
+                </div>
+                <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 20 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
+                    <ShieldCheck size={20} color={C.green} />
+                    <span style={{ fontWeight: 600 }}>Double-Submit CSRF Cookie</span>
+                  </div>
+                  <p style={{ fontSize: 12, color: C.muted }}>X-CSRF-Token validation protects all mutating API endpoints.</p>
+                </div>
+                <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 20 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
+                    <ShieldAlert size={20} color={C.amber} />
+                    <span style={{ fontWeight: 600 }}>Outbound Kill Switch</span>
+                  </div>
+                  <p style={{ fontSize: 12, color: C.muted }}>Prevents automated application submission or unauthorized outbound requests.</p>
+                </div>
+              </div>
             </div>
           )}
-        </main>
-      </div>
+        </div>
+      </main>
     </div>
   );
 }

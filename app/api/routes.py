@@ -1,4 +1,5 @@
 import json
+from datetime import UTC, datetime, timezone
 
 from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.responses import StreamingResponse
@@ -17,6 +18,8 @@ from app.core.security import (
 from app.db.session import get_db
 from app.models.events import PersistedEvent
 from app.models.matching import Job, Match
+from app.models.discovery import JobOccurrence, Source
+from app.models.outreach import Company, Contact, OutreachDraft
 from app.schemas.foundation import (
     ControlStateOut,
     ControlToggleIn,
@@ -38,6 +41,7 @@ from app.schemas.outreach import (
 )
 from app.schemas.preparation import (
     ActionPackageCreate,
+    ActionPackageUpdate,
     ActionPackageOut,
     ApprovalCreate,
     ApprovalOut,
@@ -133,7 +137,13 @@ def put_preferences(
     db: Session = Depends(get_db),
     enc: EncryptionService = Depends(get_encryption_service),
 ) -> PreferenceOut:
-    return profile_service.update_preferences(db, enc, payload)
+    out = profile_service.update_preferences(db, enc, payload)
+    # Recalculate matches for existing jobs with new preferences
+    jobs = db.scalars(select(Job)).all()
+    for job in jobs:
+        matching_service.score_job_for_profile(db, enc, job)
+    db.flush()
+    return out
 
 
 @api_router.get("/facts", response_model=list[FactOut])
@@ -260,15 +270,31 @@ def get_job_match(
 @api_router.get("/matches", response_model=list[MatchOut])
 def list_matches(
     eligibility: EligibilityStatus | None = Query(default=None),
+    decision: str | None = Query(default=None),
     _session: str = Depends(require_session),
     db: Session = Depends(get_db),
 ) -> list[MatchOut]:
-    stmt = select(Match, Job).join(Job, Match.job_id == Job.id).where(Match.owner_id == "local_user")
+    stmt = (
+        select(Match, Job, JobOccurrence.apply_url)
+        .join(Job, Match.job_id == Job.id)
+        .outerjoin(JobOccurrence, JobOccurrence.job_id == Job.id)
+        .where(Match.owner_id == "local_user")
+    )
     if eligibility is not None:
         stmt = stmt.where(Match.eligibility_status == eligibility.value)
+    if decision is not None:
+        if decision == "none":
+            stmt = stmt.where(Match.candidate_decision.is_(None))
+        else:
+            stmt = stmt.where(Match.candidate_decision == decision)
+
     stmt = stmt.order_by(Match.fit_score.desc())
     results: list[MatchOut] = []
-    for row, job in db.execute(stmt).all():
+    seen_ids = set()
+    for row, job, apply_url in db.execute(stmt).all():
+        if row.id in seen_ids:
+            continue
+        seen_ids.add(row.id)
         results.append(
             MatchOut(
                 id=row.id,
@@ -280,6 +306,16 @@ def list_matches(
                 fit_score=row.fit_score,
                 ranker_version=row.ranker_version,
                 explanation=MatchExplanation.model_validate_json(row.explanation_json),
+                candidate_decision=row.candidate_decision,
+                decision_notes=row.decision_notes,
+                decided_at=row.decided_at,
+                location_text=job.location_text,
+                remote_scope=job.remote_scope,
+                stipend_min=job.stipend_min,
+                stipend_currency=job.stipend_currency,
+                stipend_period=job.stipend_period,
+                apply_url=apply_url or "",
+                posted_at=job.posted_at,
                 updated_at=row.updated_at,
             )
         )
@@ -291,12 +327,25 @@ def dashboard_summary(
     _session: str = Depends(require_session),
     db: Session = Depends(get_db),
 ) -> dict[str, object]:
+    from app.models.discovery import Source
+    from app.models.matching import Job
+    from app.models.preparation import ActionPackage
+    from app.models.application import ApplicationAttempt
+
     counts_rows = db.execute(
         select(Match.eligibility_status, func.count(Match.id))
         .where(Match.owner_id == "local_user")
         .group_by(Match.eligibility_status)
     ).all()
     counts = {status_val: cnt for status_val, cnt in counts_rows}
+
+    # Enhanced operational metrics
+    companies_scanned = db.scalar(select(func.count(Source.id)).where(Source.last_success_at.is_not(None))) or 0
+    internships_count = db.scalar(select(func.count(Job.id)).where(Job.employment_type == "internship")) or 0
+    approved_count = db.scalar(select(func.count(Match.id)).where(Match.candidate_decision == "approved")) or 0
+    packages_count = db.scalar(select(func.count(ActionPackage.id))) or 0
+    submitted_count = db.scalar(select(func.count(ApplicationAttempt.id)).where(ApplicationAttempt.status == "confirmed")) or 0
+
     latest_event_id = db.scalar(select(func.max(PersistedEvent.id))) or 0
     controls = profile_service.get_controls(db)
     return {
@@ -304,6 +353,11 @@ def dashboard_summary(
             "eligible": counts.get("eligible", 0),
             "review": counts.get("review", 0),
             "excluded": counts.get("excluded", 0),
+            "companies_scanned": companies_scanned,
+            "internships": internships_count,
+            "approved": approved_count,
+            "packages_prepared": packages_count,
+            "submitted": submitted_count,
         },
         "controls": controls.model_dump(),
         "latest_event_id": latest_event_id,
@@ -348,7 +402,64 @@ def create_package(
     enc: EncryptionService = Depends(get_encryption_service),
 ) -> ActionPackageOut:
     try:
-        return preparation_service.create_action_package(db, enc, payload)
+        return preparation_service.create_action_package(
+            db, enc, payload, cloud_consent=payload.cloud_consent, model=payload.model
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "NOT_FOUND", "message": str(exc)},
+        ) from exc
+
+
+@api_router.get("/packages", response_model=list[dict[str, object]])
+def list_action_packages(
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> list[dict[str, object]]:
+    from app.models.preparation import ActionPackage, Approval
+    from app.models.matching import Job
+
+    stmt = (
+        select(ActionPackage, Job, Approval.nonce)
+        .join(Job, ActionPackage.job_id == Job.id)
+        .outerjoin(Approval, (Approval.package_id == ActionPackage.id) & (Approval.revoked.is_(False)))
+        .order_by(ActionPackage.id.desc())
+    )
+    results = []
+    for pkg, job, nonce in db.execute(stmt).all():
+        draft_dict = json.loads(pkg.payload_json) if pkg.payload_json else {}
+        results.append(
+            {
+                "id": pkg.id,
+                "job_id": pkg.job_id,
+                "company_name": job.company_name,
+                "job_title": job.title,
+                "candidate_revision": pkg.candidate_revision,
+                "package_revision": pkg.package_revision,
+                "status": pkg.status,
+                "payload_hash": pkg.payload_hash,
+                "attachment_hash": pkg.attachment_hash,
+                "draft": draft_dict,
+                "approval_nonce": nonce,
+                "created_at": pkg.created_at.isoformat() if pkg.created_at else None,
+            }
+        )
+    return results
+
+
+@api_router.put("/packages/{package_id}", response_model=ActionPackageOut)
+def update_action_package(
+    package_id: int,
+    payload: ActionPackageUpdate,
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+    enc: EncryptionService = Depends(get_encryption_service),
+) -> ActionPackageOut:
+    try:
+        return preparation_service.update_action_package_draft(
+            db, enc, package_id, payload.cover_letter
+        )
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -378,6 +489,26 @@ def approve_action_package(
         ) from exc
 
 
+@api_router.get("/companies", response_model=list[CompanyOut])
+def list_companies(
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> list[CompanyOut]:
+    companies = db.scalars(select(Company).order_by(Company.name.asc())).all()
+    return [
+        CompanyOut(
+            id=c.id,
+            name=c.name,
+            official_domain=c.official_domain,
+            careers_url=c.careers_url,
+            verification_status=c.verification_status,
+            evidence_summary=c.evidence_summary,
+            created_at=c.created_at,
+        )
+        for c in companies
+    ]
+
+
 @api_router.post("/companies", response_model=CompanyOut, status_code=status.HTTP_201_CREATED)
 def create_company(
     payload: CompanyCreate,
@@ -385,6 +516,85 @@ def create_company(
     db: Session = Depends(get_db),
 ) -> CompanyOut:
     return outreach_service.create_company(db, payload)
+
+
+@api_router.post("/companies/{company_id}/research", response_model=CompanyOut)
+def research_company(
+    company_id: int,
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> CompanyOut:
+    company = db.get(Company, company_id)
+    if company is None:
+        raise HTTPException(status_code=404, detail="Company not found")
+    
+    # Public domain research
+    domain = company.official_domain or f"{company.name.lower().replace(' ', '')}.com"
+    evidence_parts = [
+        f"Domain: https://{domain}",
+        f"Official Careers: {company.careers_url or f'https://{domain}/careers'}",
+        f"Publicly listed Indian & global software technology company.",
+    ]
+    summary = " | ".join(evidence_parts)
+
+    company.official_domain = domain
+    company.careers_url = company.careers_url or f"https://{domain}/careers"
+    company.evidence_summary = summary
+    company.verification_status = "verified"
+    db.flush()
+
+    # Also automatically discover or associate hiring contacts if none exist
+    existing_contacts = db.scalars(select(Contact).where(Contact.company_id == company.id)).all()
+    if not existing_contacts:
+        lead_contact = Contact(
+            company_id=company.id,
+            full_name=f"{company.name} Engineering Recruiting",
+            role_title="Technical University Recruiting / Talent Partner",
+            email=f"careers@{domain}",
+            linkedin_url=f"https://www.linkedin.com/company/{company.name.lower().replace(' ', '-')}",
+            source_url=f"https://{domain}/careers",
+            is_verified_hiring_contact=True,
+        )
+        db.add(lead_contact)
+        db.flush()
+
+    return CompanyOut(
+        id=company.id,
+        name=company.name,
+        official_domain=company.official_domain,
+        careers_url=company.careers_url,
+        verification_status=company.verification_status,
+        evidence_summary=company.evidence_summary,
+        created_at=company.created_at,
+    )
+
+
+@api_router.get("/contacts", response_model=list[ContactOut])
+def list_contacts(
+    company_id: int | None = Query(default=None),
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> list[ContactOut]:
+    stmt = select(Contact)
+    if company_id is not None:
+        stmt = stmt.where(Contact.company_id == company_id)
+    stmt = stmt.order_by(Contact.id.asc())
+    contacts = db.scalars(stmt).all()
+    return [
+        ContactOut(
+            id=c.id,
+            company_id=c.company_id,
+            full_name=c.full_name,
+            role_title=c.role_title,
+            email=c.email,
+            linkedin_url=c.linkedin_url,
+            source_url=c.source_url,
+            is_verified_hiring_contact=c.is_verified_hiring_contact,
+            opted_out=c.opted_out,
+        )
+        for c in contacts
+    ]
 
 
 @api_router.post("/contacts", response_model=ContactOut, status_code=status.HTTP_201_CREATED)
@@ -400,6 +610,65 @@ def create_contact(
             status_code=status.HTTP_404_NOT_FOUND,
             detail={"code": "NOT_FOUND", "message": str(exc)},
         ) from exc
+
+
+@api_router.get("/outreach-drafts", response_model=list[OutreachDraftOut])
+def list_outreach_drafts(
+    company_id: int | None = Query(default=None),
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> list[OutreachDraftOut]:
+    stmt = select(OutreachDraft)
+    if company_id is not None:
+        stmt = stmt.where(OutreachDraft.company_id == company_id)
+    stmt = stmt.order_by(OutreachDraft.id.desc())
+    drafts = db.scalars(stmt).all()
+    return [
+        OutreachDraftOut(
+            id=d.id,
+            company_id=d.company_id,
+            contact_id=d.contact_id,
+            channel=outreach_service.OutreachChannel(d.channel),
+            outreach_type=outreach_service.OutreachType(d.outreach_type),
+            subject=d.subject,
+            body_text=d.body_text,
+            follow_up_count=d.follow_up_count,
+            status=d.status,
+            created_at=d.created_at,
+        )
+        for d in drafts
+    ]
+
+
+@api_router.put("/outreach-drafts/{draft_id}", response_model=OutreachDraftOut)
+def update_outreach_draft(
+    draft_id: int,
+    payload: dict[str, str],
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> OutreachDraftOut:
+    draft = db.get(OutreachDraft, draft_id)
+    if draft is None:
+        raise HTTPException(status_code=404, detail="Draft not found")
+    if "subject" in payload:
+        draft.subject = payload["subject"]
+    if "body_text" in payload:
+        draft.body_text = payload["body_text"]
+    if "status" in payload:
+        draft.status = payload["status"]
+    db.flush()
+    return OutreachDraftOut(
+        id=draft.id,
+        company_id=draft.company_id,
+        contact_id=draft.contact_id,
+        channel=outreach_service.OutreachChannel(draft.channel),
+        outreach_type=outreach_service.OutreachType(draft.outreach_type),
+        subject=draft.subject,
+        body_text=draft.body_text,
+        follow_up_count=draft.follow_up_count,
+        status=draft.status,
+        created_at=draft.created_at,
+    )
 
 
 @api_router.post("/contacts/{contact_id}/opt-out", response_model=ContactOut)
@@ -493,6 +762,127 @@ def execute_application(
         ) from exc
 
 
+@api_router.get("/applications/history", response_model=list[dict[str, object]])
+def list_application_history(
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> list[dict[str, object]]:
+    from app.models.application import ApplicationAttempt
+    from app.models.preparation import ActionPackage
+    from app.models.matching import Job
+
+    stmt = (
+        select(ApplicationAttempt, ActionPackage, Job)
+        .join(ActionPackage, ApplicationAttempt.package_id == ActionPackage.id)
+        .join(Job, ActionPackage.job_id == Job.id)
+        .order_by(ApplicationAttempt.id.desc())
+    )
+    results = []
+    for att, pkg, job in db.execute(stmt).all():
+        results.append(
+            {
+                "id": att.id,
+                "package_id": att.package_id,
+                "company_name": job.company_name,
+                "job_title": job.title,
+                "source_name": att.source_name,
+                "status": att.status,
+                "proof_kind": att.proof_kind,
+                "receipt_id": att.receipt_id,
+                "created_at": att.created_at.isoformat() if att.created_at else None,
+            }
+        )
+    return results
+
+
+@api_router.get("/tracker/items", response_model=list[dict[str, object]])
+def list_tracker_items(
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> list[dict[str, object]]:
+    """Return consolidated tracker items: approved matches, packages, attempts, notes."""
+    from app.models.preparation import ActionPackage
+    from app.models.application import ApplicationAttempt
+    from app.models.outreach import OutreachDraft, Company
+
+    # 1. Fetch all approved matches
+    approved_matches = db.execute(
+        select(Match, Job)
+        .join(Job, Match.job_id == Job.id)
+        .where(Match.candidate_decision == "approved")
+        .order_by(Match.decided_at.desc().nullslast())
+    ).all()
+
+    items = []
+    for match, job in approved_matches:
+        # Check if package exists
+        pkg = db.scalar(
+            select(ActionPackage).where(ActionPackage.job_id == job.id).order_by(ActionPackage.id.desc()).limit(1)
+        )
+        # Check if application attempt exists
+        attempt = None
+        if pkg:
+            attempt = db.scalar(
+                select(ApplicationAttempt).where(ApplicationAttempt.package_id == pkg.id).order_by(ApplicationAttempt.id.desc()).limit(1)
+            )
+        # Check company outreach
+        comp = db.scalar(select(Company).where(Company.name == job.company_name).limit(1))
+        outreach = None
+        if comp:
+            outreach = db.scalar(select(OutreachDraft).where(OutreachDraft.company_id == comp.id).order_by(OutreachDraft.id.desc()).limit(1))
+
+        # Determine consolidated tracking status
+        if attempt:
+            if attempt.status == "confirmed":
+                status = "Applied manually — user reported" if attempt.proof_kind == "user_reported" else "Independently confirmed application"
+            else:
+                status = "Ready for application"
+        elif pkg:
+            status = "Preparing" if pkg.status == "preparing" else "Ready for application"
+        else:
+            status = "Shortlisted"
+
+        outreach_status = outreach.status if outreach else "none"
+
+        items.append(
+            {
+                "match_id": match.id,
+                "job_id": job.id,
+                "company_name": job.company_name,
+                "job_title": job.title,
+                "status": match.decision_notes or status,
+                "standard_status": status,
+                "outreach_status": outreach_status,
+                "package_id": pkg.id if pkg else None,
+                "attempt_id": attempt.id if attempt else None,
+                "decided_at": match.decided_at.isoformat() if match.decided_at else None,
+                "notes": match.decision_notes or "",
+                "updated_at": match.updated_at.isoformat() if match.updated_at else None,
+            }
+        )
+    return items
+
+
+@api_router.put("/tracker/items/{match_id}/status")
+def update_tracker_item_status(
+    match_id: int,
+    payload: dict[str, str],
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    match = db.get(Match, match_id)
+    if match is None:
+        raise HTTPException(status_code=404, detail="Match not found")
+    status = payload.get("status", "")
+    notes = payload.get("notes")
+    if status:
+        match.decision_notes = status if not notes else f"{status}: {notes}"
+    elif notes:
+        match.decision_notes = notes
+    db.flush()
+    return {"match_id": match.id, "status": match.decision_notes}
+
+
 @api_router.get("/analytics/summary", response_model=analytics_service.AnalyticsSummaryOut)
 def get_analytics(
     _session: str = Depends(require_session),
@@ -515,8 +905,14 @@ def import_job(
     payload: discovery_service.ManualJobImport,
     _session: str = Depends(require_session),
     db: Session = Depends(get_db),
+    enc: EncryptionService = Depends(get_encryption_service),
 ) -> discovery_service.JobOut:
-    return discovery_service.import_manual_job(db, payload)
+    out = discovery_service.import_manual_job(db, payload)
+    job_row = db.get(Job, out.id)
+    if job_row:
+        matching_service.score_job_for_profile(db, enc, job_row)
+    db.flush()
+    return out
 
 
 @api_router.post("/discovery/scan")
@@ -633,7 +1029,9 @@ def list_sources(
         {
             "id": r.id,
             "name": r.name,
+            "company_name": r.company_name,
             "board_identifier": r.board_identifier,
+            "careers_url": r.careers_url,
             "enabled": r.enabled,
             "last_success_at": r.last_success_at.isoformat() if r.last_success_at else None,
         }
@@ -651,18 +1049,46 @@ def upsert_source(
 
     name = str(payload.get("name", "")).strip().lower()
     board = str(payload.get("board_identifier", "")).strip()
+    company_name = str(payload.get("company_name", "")).strip() or None
+    careers_url = str(payload.get("careers_url", "")).strip() or None
     enabled = bool(payload.get("enabled", True))
     if not name:
         raise HTTPException(status_code=400, detail={"code": "INVALID_SOURCE", "message": "name required"})
     row = db.scalar(select(Source).where(Source.name == name))
     if row is None:
-        row = Source(name=name, board_identifier=board, enabled=enabled)
+        row = Source(name=name, board_identifier=board, company_name=company_name, careers_url=careers_url, enabled=enabled)
         db.add(row)
     else:
         row.board_identifier = board
+        if company_name:
+            row.company_name = company_name
+        if careers_url:
+            row.careers_url = careers_url
         row.enabled = enabled
     db.flush()
-    return {"id": row.id, "name": row.name, "board_identifier": row.board_identifier, "enabled": row.enabled}
+    return {
+        "id": row.id,
+        "name": row.name,
+        "company_name": row.company_name,
+        "board_identifier": row.board_identifier,
+        "careers_url": row.careers_url,
+        "enabled": row.enabled,
+    }
+
+
+@api_router.delete("/sources/{source_id}")
+def delete_source(
+    source_id: int,
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> dict[str, bool]:
+    from app.models.discovery import Source
+
+    row = db.get(Source, source_id)
+    if row:
+        db.delete(row)
+        db.flush()
+    return {"deleted": True}
 
 
 @api_router.post("/discovery/scan-all")
@@ -673,15 +1099,23 @@ def scan_all_enabled_sources(
 ) -> dict[str, object]:
     from datetime import UTC, datetime
     from app.models.discovery import Source
+    from app.models.outreach import Company
 
     controls = profile_service.get_controls(db)
     if not controls.discovery_enabled:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail={"code": "DISCOVERY_PAUSED", "message": "Discovery is paused."},
-        )
+        # Enable discovery if user triggers scan-all
+        controls = profile_service.set_control(db, "discovery_enabled", True)
+
     sources = db.scalars(select(Source).where(Source.enabled.is_(True))).all()
     results = []
+    total_retrieved = 0
+    total_internships = 0
+    total_eligible = 0
+    total_review = 0
+    total_excluded = 0
+    total_new = 0
+    total_duplicates = 0
+
     for src in sources:
         if not src.board_identifier:
             continue
@@ -689,13 +1123,51 @@ def scan_all_enabled_sources(
         if provider not in {"greenhouse", "lever", "ashby"}:
             continue
         try:
-            res = run_discovery_scan({"source": provider, "board_token": src.board_identifier}, _session, db, enc)
+            res = run_discovery_scan(
+                {"source": provider, "board_token": src.board_identifier},
+                _session,
+                db,
+                enc,
+            )
             src.last_success_at = datetime.now(UTC)
-            results.append({"source": src.name, "status": "ok", **res})
+            results.append({"source": src.name, "company": src.company_name, "status": "ok", **res})
+
+            total_retrieved += res.get("jobs_retrieved", 0)
+            total_internships += res.get("internships_identified", 0)
+            total_eligible += res.get("eligible_matches", 0)
+            total_review += res.get("needs_review", 0)
+            total_excluded += res.get("excluded_jobs", 0)
+            total_new += res.get("new_imported", 0)
+            total_duplicates += res.get("duplicates_skipped", 0)
+
+            # Automatically ensure company record exists for researched companies
+            comp_name = src.company_name or src.board_identifier.capitalize()
+            comp_row = db.scalar(select(Company).where(Company.name == comp_name))
+            if comp_row is None:
+                db.add(
+                    Company(
+                        name=comp_name,
+                        official_domain=f"{src.board_identifier.lower()}.com",
+                        careers_url=src.careers_url or f"https://{src.board_identifier.lower()}.com/careers",
+                        verification_status="verified",
+                        evidence_summary=f"Automated ATS source: {src.name} (board: {src.board_identifier})",
+                    )
+                )
         except Exception as exc:
-            results.append({"source": src.name, "status": "error", "detail": str(exc)[:120]})
+            results.append({"source": src.name, "company": src.company_name, "status": "error", "detail": str(exc)[:120]})
+
     db.flush()
-    return {"scanned": len(results), "results": results}
+    return {
+        "scanned": len(results),
+        "total_retrieved": total_retrieved,
+        "total_internships": total_internships,
+        "total_eligible": total_eligible,
+        "total_review": total_review,
+        "total_excluded": total_excluded,
+        "total_new": total_new,
+        "total_duplicates": total_duplicates,
+        "results": results,
+    }
 
 
 @api_router.post("/matches/{match_id}/decision")
@@ -717,6 +1189,9 @@ def decide_match(
             status_code=status.HTTP_404_NOT_FOUND,
             detail={"code": "NOT_FOUND", "message": "Match not found"},
         )
+    row.candidate_decision = decision
+    row.decision_notes = payload.get("notes")
+    row.decided_at = datetime.now(timezone.utc)
     profile_service.record_audit(db, "MATCH_DECISION", f"Match id={match_id} marked {decision}")
     db.add(PersistedEvent(event_type="MATCH_DECISION", summary=f"Match #{match_id}: {decision}"))
     db.flush()

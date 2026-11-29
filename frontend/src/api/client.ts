@@ -9,6 +9,11 @@ export interface DashboardSummary {
     eligible: number;
     review: number;
     excluded: number;
+    companies_scanned?: number;
+    internships?: number;
+    approved?: number;
+    packages_prepared?: number;
+    submitted?: number;
   };
   controls: ControlsState;
   latest_event_id: number;
@@ -24,12 +29,26 @@ export interface MatchItem {
   fit_score: number;
   ranker_version: string;
   explanation: {
+    matched_fact_ids: number[];
     matched_skills: string[];
     gaps: string[];
     unknowns: string[];
     exclusion_reasons: string[];
+    evidence_snippets?: string[];
+    dimension_scores?: Record<string, number>;
     disclaimer: string;
   };
+  candidate_decision?: "approved" | "rejected" | null;
+  decision_notes?: string | null;
+  decided_at?: string | null;
+  location_text?: string;
+  remote_scope?: string;
+  stipend_min?: number | null;
+  stipend_currency?: string | null;
+  stipend_period?: string;
+  apply_url?: string;
+  posted_at?: string | null;
+  updated_at: string;
 }
 
 export interface ProfileData {
@@ -47,6 +66,110 @@ export interface AnalyticsSummary {
   unconfirmed_attempts: number;
   dry_run_attempts: number;
   top_skill_gaps: [string, number][];
+}
+
+export interface PreferencesData {
+  target_roles: string[];
+  min_stipend_amount: number | null;
+  stipend_currency: string;
+  stipend_period: string;
+  flag_unknown_stipend: boolean;
+  allowed_locations: string[];
+  daily_application_limit: number;
+  internship_duration?: string;
+  joining_availability?: string;
+  posting_freshness_days?: number;
+  updated_at?: string;
+}
+
+export interface SourceItem {
+  id: number;
+  name: string;
+  company_name?: string | null;
+  board_identifier: string;
+  careers_url?: string | null;
+  enabled: boolean;
+  last_success_at: string | null;
+}
+
+export interface FactItem {
+  id: number;
+  category: string;
+  fact_key: string;
+  value: string;
+  source: string;
+  status: string;
+}
+
+export interface ActionPackageData {
+  id: number;
+  job_id: number;
+  company_name: string;
+  job_title: string;
+  candidate_revision: number;
+  package_revision: number;
+  status: string;
+  payload_hash: string;
+  attachment_hash: string;
+  draft: {
+    cover_letter: string;
+    cited_fact_ids: number[];
+    unknown_questions: string[];
+    warnings: string[];
+    model_id?: string;
+  };
+  approval_nonce?: string | null;
+  created_at: string | null;
+}
+
+export interface CompanyData {
+  id: number;
+  name: string;
+  official_domain: string | null;
+  careers_url: string | null;
+  verification_status: string;
+  evidence_summary: string;
+  created_at: string;
+}
+
+export interface ContactData {
+  id: number;
+  company_id: number;
+  full_name: string;
+  role_title: string;
+  email: string | null;
+  linkedin_url: string | null;
+  source_url: string | null;
+  is_verified_hiring_contact: boolean;
+  opted_out: boolean;
+}
+
+export interface OutreachDraftData {
+  id: number;
+  company_id: number;
+  contact_id: number;
+  channel: "linkedin_manual" | "email_draft";
+  outreach_type: "speculative" | "post_application";
+  subject: string;
+  body_text: string;
+  follow_up_count: number;
+  status: string;
+  created_at: string;
+}
+
+export interface TrackerItemData {
+  match_id: number;
+  job_id: number;
+  company_name: string;
+  job_title: string;
+  status: string;
+  standard_status: string;
+  outreach_status: string;
+  package_id: number | null;
+  attempt_id: number | null;
+  decided_at: string | null;
+  notes: string;
+  updated_at: string | null;
 }
 
 let csrfToken = "";
@@ -86,13 +209,65 @@ export function fetchDashboardSummary(): Promise<DashboardSummary> {
   return apiFetch<DashboardSummary>("/api/v1/dashboard/summary");
 }
 
-export function fetchMatches(eligibility?: string): Promise<MatchItem[]> {
-  const qs = eligibility ? `?eligibility=${encodeURIComponent(eligibility)}` : "";
+export function fetchMatches(eligibility?: string, decision?: string): Promise<MatchItem[]> {
+  const params = new URLSearchParams();
+  if (eligibility) params.append("eligibility", eligibility);
+  if (decision) params.append("decision", decision);
+  const qs = params.toString() ? `?${params.toString()}` : "";
   return apiFetch<MatchItem[]>(`/api/v1/matches${qs}`);
 }
 
 export function fetchProfile(): Promise<ProfileData> {
   return apiFetch<ProfileData>("/api/v1/profile");
+}
+
+export function updateProfile(payload: {
+  display_name: string;
+  contact: { email: string; phone: string | null; city: string };
+  is_synthetic: boolean;
+}): Promise<ProfileData> {
+  return apiFetch<ProfileData>("/api/v1/profile", {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchFacts(): Promise<FactItem[]> {
+  return apiFetch<FactItem[]>("/api/v1/facts");
+}
+
+export function createFact(payload: {
+  category: string;
+  fact_key: string;
+  value: string;
+}): Promise<FactItem> {
+  return apiFetch<FactItem>("/api/v1/facts", {
+    method: "POST",
+    body: JSON.stringify({ ...payload, source: "user", status: "verified" }),
+  });
+}
+
+export function deleteFact(factId: number): Promise<void> {
+  return apiFetch<void>(`/api/v1/facts/${factId}`, { method: "DELETE" });
+}
+
+export async function parseResumeFile(file: File): Promise<{
+  candidate_name?: string;
+  email?: string;
+  phone?: string;
+  city?: string;
+  facts: { category: string; fact_key: string; value: string }[];
+}> {
+  const form = new FormData();
+  form.append("file", file);
+  const res = await fetch("/api/v1/resume/parse", {
+    method: "POST",
+    credentials: "include",
+    headers: { "X-CSRF-Token": csrfToken },
+    body: form,
+  });
+  if (!res.ok) throw new Error(`Resume parse failed (${res.status})`);
+  return res.json();
 }
 
 export function fetchAnalytics(): Promise<AnalyticsSummary> {
@@ -115,10 +290,6 @@ export function importManualJob(payload: {
     method: "POST",
     body: JSON.stringify(payload),
   });
-}
-
-export function matchJob(jobId: number): Promise<MatchItem> {
-  return apiFetch<MatchItem>(`/api/v1/jobs/${jobId}/match`, { method: "POST" });
 }
 
 export function toggleControl(
@@ -164,111 +335,27 @@ export function scanAtsBoard(
 
 export function decideMatch(
   matchId: number,
-  decision: "approved" | "rejected"
+  decision: "approved" | "rejected",
+  notes?: string
 ): Promise<{ match_id: number; decision: string }> {
   return apiFetch(`/api/v1/matches/${matchId}/decision`, {
     method: "POST",
-    body: JSON.stringify({ decision }),
+    body: JSON.stringify({ decision, notes }),
   });
 }
 
-export async function parseResumeFile(file: File): Promise<{
-  filename: string;
-  email: string | null;
-  phone: string | null;
-  github_url: string | null;
-  linkedin_url: string | null;
-  skills: string[];
-  warnings: string[];
+export function scanAllSources(): Promise<{
+  scanned: number;
+  total_retrieved: number;
+  total_internships: number;
+  total_eligible: number;
+  total_review: number;
+  total_excluded: number;
+  total_new: number;
+  total_duplicates: number;
+  results?: unknown[];
 }> {
-  const form = new FormData();
-  form.append("file", file);
-  const res = await fetch("/api/v1/resume/parse", {
-    method: "POST",
-    credentials: "include",
-    headers: { "X-CSRF-Token": csrfToken },
-    body: form,
-  });
-  if (!res.ok) throw new Error(`Resume parse failed (${res.status})`);
-  return res.json();
-}
-
-export function updateProfile(payload: {
-  display_name: string;
-  contact: { email: string; phone: string | null; city: string };
-  is_synthetic: boolean;
-}): Promise<ProfileData> {
-  return apiFetch<ProfileData>("/api/v1/profile", {
-    method: "PUT",
-    body: JSON.stringify(payload),
-  });
-}
-
-export interface FactItem {
-  id: number;
-  category: string;
-  fact_key: string;
-  value: string;
-  source: string;
-  status: string;
-}
-
-export function fetchFacts(): Promise<FactItem[]> {
-  return apiFetch<FactItem[]>("/api/v1/facts");
-}
-
-export function createFact(payload: {
-  category: string;
-  fact_key: string;
-  value: string;
-}): Promise<FactItem> {
-  return apiFetch<FactItem>("/api/v1/facts", {
-    method: "POST",
-    body: JSON.stringify({ ...payload, source: "user", status: "verified" }),
-  });
-}
-
-export function deleteFact(factId: number): Promise<void> {
-  return apiFetch<void>(`/api/v1/facts/${factId}`, { method: "DELETE" });
-}
-
-export function createPackage(jobId: number): Promise<{
-  id: number;
-  job_id: number;
-  status: string;
-  payload_hash: string;
-  attachment_hash: string;
-  draft: { cover_letter: string; model_id: string };
-}> {
-  return apiFetch("/api/v1/packages", {
-    method: "POST",
-    body: JSON.stringify({ job_id: jobId }),
-  });
-}
-
-export function approvePackage(
-  packageId: number,
-  payload_hash: string,
-  attachment_hash: string
-): Promise<{ nonce: string }> {
-  return apiFetch(`/api/v1/packages/${packageId}/approve`, {
-    method: "POST",
-    body: JSON.stringify({ payload_hash, attachment_hash }),
-  });
-}
-
-export function scanAllSources(): Promise<{ scanned: number; results?: unknown[] }> {
   return apiFetch("/api/v1/discovery/scan-all", { method: "POST" });
-}
-
-export interface PreferencesData {
-  target_roles: string[];
-  min_stipend_amount: number | null;
-  stipend_currency: string;
-  stipend_period: string;
-  flag_unknown_stipend: boolean;
-  allowed_locations: string[];
-  daily_application_limit: number;
 }
 
 export function fetchPreferences(): Promise<PreferencesData> {
@@ -282,14 +369,6 @@ export function updatePreferences(payload: PreferencesData): Promise<Preferences
   });
 }
 
-export interface SourceItem {
-  id: number;
-  name: string;
-  board_identifier: string;
-  enabled: boolean;
-  last_success_at: string | null;
-}
-
 export function fetchSources(): Promise<SourceItem[]> {
   return apiFetch<SourceItem[]>("/api/v1/sources");
 }
@@ -297,12 +376,18 @@ export function fetchSources(): Promise<SourceItem[]> {
 export function upsertSource(payload: {
   name: string;
   board_identifier: string;
+  company_name?: string;
+  careers_url?: string;
   enabled: boolean;
 }): Promise<SourceItem> {
   return apiFetch<SourceItem>("/api/v1/sources", {
     method: "POST",
     body: JSON.stringify(payload),
   });
+}
+
+export function deleteSource(sourceId: number): Promise<{ deleted: boolean }> {
+  return apiFetch(`/api/v1/sources/${sourceId}`, { method: "DELETE" });
 }
 
 export function fetchAiStatus(): Promise<{
@@ -321,6 +406,42 @@ export function testGroqConnection(): Promise<{
   return apiFetch("/api/v1/ai/test-groq", { method: "POST" });
 }
 
+export function fetchPackages(): Promise<ActionPackageData[]> {
+  return apiFetch<ActionPackageData[]>("/api/v1/packages");
+}
+
+export function createPackage(
+  jobId: number,
+  cloudConsent: boolean = false,
+  model: string = "openai/gpt-oss-120b"
+): Promise<ActionPackageData> {
+  return apiFetch<ActionPackageData>("/api/v1/packages", {
+    method: "POST",
+    body: JSON.stringify({ job_id: jobId, cloud_consent: cloudConsent, model }),
+  });
+}
+
+export function updatePackage(
+  packageId: number,
+  coverLetter: string
+): Promise<ActionPackageData> {
+  return apiFetch<ActionPackageData>(`/api/v1/packages/${packageId}`, {
+    method: "PUT",
+    body: JSON.stringify({ cover_letter: coverLetter }),
+  });
+}
+
+export function approvePackage(
+  packageId: number,
+  payload_hash: string,
+  attachment_hash: string
+): Promise<{ nonce: string }> {
+  return apiFetch(`/api/v1/packages/${packageId}/approve`, {
+    method: "POST",
+    body: JSON.stringify({ payload_hash, attachment_hash }),
+  });
+}
+
 export function executeApplication(payload: {
   package_id: number;
   approval_nonce: string;
@@ -334,17 +455,32 @@ export function executeApplication(payload: {
   });
 }
 
+export function fetchCompanies(): Promise<CompanyData[]> {
+  return apiFetch<CompanyData[]>("/api/v1/companies");
+}
+
 export function createCompany(payload: {
   name: string;
   official_domain?: string;
   careers_url?: string;
   verification_status: "unverified" | "verified";
   evidence_summary: string;
-}): Promise<{ id: number; name: string }> {
-  return apiFetch("/api/v1/companies", {
+}): Promise<CompanyData> {
+  return apiFetch<CompanyData>("/api/v1/companies", {
     method: "POST",
     body: JSON.stringify(payload),
   });
+}
+
+export function researchCompany(companyId: number): Promise<CompanyData> {
+  return apiFetch<CompanyData>(`/api/v1/companies/${companyId}/research`, {
+    method: "POST",
+  });
+}
+
+export function fetchContacts(companyId?: number): Promise<ContactData[]> {
+  const qs = companyId ? `?company_id=${companyId}` : "";
+  return apiFetch<ContactData[]>(`/api/v1/contacts${qs}`);
 }
 
 export function createContact(payload: {
@@ -355,11 +491,16 @@ export function createContact(payload: {
   linkedin_url?: string;
   source_url?: string;
   is_verified_hiring_contact: boolean;
-}): Promise<{ id: number; full_name: string }> {
-  return apiFetch("/api/v1/contacts", {
+}): Promise<ContactData> {
+  return apiFetch<ContactData>("/api/v1/contacts", {
     method: "POST",
     body: JSON.stringify(payload),
   });
+}
+
+export function fetchOutreachDrafts(companyId?: number): Promise<OutreachDraftData[]> {
+  const qs = companyId ? `?company_id=${companyId}` : "";
+  return apiFetch<OutreachDraftData[]>(`/api/v1/outreach-drafts${qs}`);
 }
 
 export function createOutreachDraft(payload: {
@@ -367,9 +508,34 @@ export function createOutreachDraft(payload: {
   contact_id: number;
   channel: "linkedin_manual" | "email_draft";
   outreach_type: "speculative" | "post_application";
-}): Promise<{ id: number; subject: string; body_text: string; status: string }> {
-  return apiFetch("/api/v1/outreach/drafts", {
+}): Promise<OutreachDraftData> {
+  return apiFetch<OutreachDraftData>("/api/v1/outreach/drafts", {
     method: "POST",
     body: JSON.stringify(payload),
+  });
+}
+
+export function updateOutreachDraft(
+  draftId: number,
+  payload: { subject?: string; body_text?: string; status?: string }
+): Promise<OutreachDraftData> {
+  return apiFetch<OutreachDraftData>(`/api/v1/outreach-drafts/${draftId}`, {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchTrackerItems(): Promise<TrackerItemData[]> {
+  return apiFetch<TrackerItemData[]>("/api/v1/tracker/items");
+}
+
+export function updateTrackerStatus(
+  matchId: number,
+  status: string,
+  notes?: string
+): Promise<{ match_id: number; status: string }> {
+  return apiFetch(`/api/v1/tracker/items/${matchId}/status`, {
+    method: "PUT",
+    body: JSON.stringify({ status, notes }),
   });
 }

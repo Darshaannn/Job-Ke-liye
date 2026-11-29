@@ -31,4 +31,14 @@ class MatchOut(BaseModel):
     fit_score: float = Field(ge=0.0, le=100.0)
     ranker_version: str
     explanation: MatchExplanation
+    candidate_decision: str | None = None
+    decision_notes: str | None = None
+    decided_at: datetime | None = None
+    location_text: str = "unknown"
+    remote_scope: str = "unknown"
+    stipend_min: int | None = None
+    stipend_currency: str | None = None
+    stipend_period: str = "unknown"
+    apply_url: str = ""
+    posted_at: datetime | None = None
     updated_at: datetime

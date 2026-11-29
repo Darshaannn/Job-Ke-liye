@@ -15,6 +15,8 @@ class Source(Base):
     name: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
     board_identifier: Mapped[str] = mapped_column(String(120), nullable=False, default="")
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    careers_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    company_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
     last_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 

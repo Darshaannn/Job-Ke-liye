@@ -24,6 +24,13 @@ class ActionPackageCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     job_id: int
     resume_text: str | None = Field(default=None, max_length=20000)
+    cloud_consent: bool = False
+    model: str = "openai/gpt-oss-120b"
+
+
+class ActionPackageUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    cover_letter: str = Field(min_length=1, max_length=4000)
 
 
 class ActionPackageOut(BaseModel):

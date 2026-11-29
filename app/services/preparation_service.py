@@ -1,4 +1,5 @@
 import hashlib
+import json
 import secrets
 from datetime import UTC, datetime, timedelta
 from sqlalchemy import select
@@ -54,6 +55,7 @@ def create_action_package(
     enc: EncryptionService,
     payload: ActionPackageCreate,
     cloud_consent: bool = False,
+    model: str = "openai/gpt-oss-120b",
 ) -> ActionPackageOut:
     from app.core.config import get_settings
     from app.services.ai_provider import GroqAIProvider, SanitizedPromptContext, TemplateAIProvider
@@ -72,8 +74,10 @@ def create_action_package(
         verified_facts=verified,
     )
     groq_key = get_settings().groq_api_key
-    if cloud_consent and groq_key:
-        draft = GroqAIProvider(api_key=groq_key, cloud_consent=True).generate_draft(job, ctx)
+    effective_consent = cloud_consent or payload.cloud_consent
+    effective_model = model or payload.model
+    if effective_consent and groq_key:
+        draft = GroqAIProvider(api_key=groq_key, cloud_consent=True, model=effective_model).generate_draft(job, ctx)
     else:
         draft = TemplateAIProvider().generate_draft(job, ctx)
     status = PackageStatus.NEEDS_INPUT if draft.unknown_questions else PackageStatus.READY_FOR_REVIEW
@@ -105,6 +109,48 @@ def create_action_package(
         payload_hash=pkg.payload_hash,
         attachment_hash=pkg.attachment_hash,
         draft=draft,
+        created_at=pkg.created_at,
+    )
+
+
+def update_action_package_draft(
+    db: Session,
+    enc: EncryptionService,
+    package_id: int,
+    cover_letter: str,
+) -> ActionPackageOut:
+    """Save user edits to package, increment package_revision, and invalidate previous approvals."""
+    pkg = db.get(ActionPackage, package_id)
+    if pkg is None:
+        raise ValueError("Package not found")
+
+    # Invalidate all prior approvals
+    prior_approvals = db.scalars(select(Approval).where(Approval.package_id == pkg.id)).all()
+    for a in prior_approvals:
+        a.revoked = True
+
+    draft_dict = json.loads(pkg.payload_json)
+    draft_dict["cover_letter"] = cover_letter
+    draft_obj = DraftResult.model_validate(draft_dict)
+
+    canonical_payload = draft_obj.model_dump_json()
+    pkg.payload_json = canonical_payload
+    pkg.payload_hash = _sha256(canonical_payload)
+    pkg.package_revision += 1
+    pkg.status = PackageStatus.READY_FOR_REVIEW.value
+
+    profile_service.record_audit(db, "PACKAGE_EDITED", f"Updated package #{pkg.id} to rev {pkg.package_revision}")
+    db.flush()
+
+    return ActionPackageOut(
+        id=pkg.id,
+        job_id=pkg.job_id,
+        candidate_revision=pkg.candidate_revision,
+        package_revision=pkg.package_revision,
+        status=PackageStatus(pkg.status),
+        payload_hash=pkg.payload_hash,
+        attachment_hash=pkg.attachment_hash,
+        draft=draft_obj,
         created_at=pkg.created_at,
     )
 

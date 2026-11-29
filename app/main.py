@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -6,6 +7,16 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.api.routes import api_router, health_router
 from app.core.config import get_settings
 from app.core.logging import configure_logging
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Enforce secure configuration at startup
+    get_settings()
+    from app.services.scheduler import start_scheduler, stop_scheduler
+    start_scheduler()
+    yield
+    stop_scheduler()
 
 
 def create_app() -> FastAPI:
@@ -17,6 +28,7 @@ def create_app() -> FastAPI:
         version="0.1.0",
         docs_url="/docs",
         redoc_url=None,
+        lifespan=lifespan,
     )
 
     application.add_middleware(

@@ -41,6 +41,9 @@ class Match(Base):
     fit_score: Mapped[float] = mapped_column(Float, nullable=False)
     ranker_version: Mapped[str] = mapped_column(String(32), nullable=False, default="v1.0.0")
     explanation_json: Mapped[str] = mapped_column(Text, nullable=False)
+    candidate_decision: Mapped[str | None] = mapped_column(String(32), nullable=True)  # approved, rejected
+    decision_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, nullable=False
     )

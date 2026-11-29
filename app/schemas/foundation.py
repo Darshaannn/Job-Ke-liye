@@ -7,10 +7,15 @@ from pydantic import BaseModel, ConfigDict, Field
 class TargetRole(StrEnum):
     SDE = "sde"
     FULL_STACK = "full_stack"
+    FRONTEND = "frontend"
     PYTHON_BACKEND = "python_backend"
+    BACKEND = "backend"
     GENAI_LLM = "genai_llm"
+    LLM_ENGINEERING = "llm_engineering"
     AI_ENGINEERING = "ai_engineering"
+    AI_AUTOMATION = "ai_automation"
     ML = "ml"
+    AI_RESEARCH = "ai_research"
     DATA_ANALYTICS = "data_analytics"
     DATA_SCIENCE = "data_science"
     DATA_ENGINEERING = "data_engineering"
@@ -74,6 +79,9 @@ class PreferenceUpdate(BaseModel):
     flag_unknown_stipend: bool = True
     allowed_locations: list[LocationOption] = Field(min_length=1)
     daily_application_limit: int = Field(default=3, ge=1, le=20)
+    internship_duration: str | None = Field(default="any", max_length=64)
+    joining_availability: str | None = Field(default="immediate", max_length=64)
+    posting_freshness_days: int | None = Field(default=30, ge=1, le=365)
 
 
 class PreferenceOut(BaseModel):
@@ -84,6 +92,9 @@ class PreferenceOut(BaseModel):
     flag_unknown_stipend: bool
     allowed_locations: list[LocationOption]
     daily_application_limit: int
+    internship_duration: str | None = "any"
+    joining_availability: str | None = "immediate"
+    posting_freshness_days: int | None = 30
     updated_at: datetime
 
 
