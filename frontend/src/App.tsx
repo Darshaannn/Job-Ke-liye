@@ -1697,24 +1697,56 @@ export default function App() {
 
                         {/* Existing Package Details */}
                         {existingPkg && (
-                          <div style={{ backgroundColor: "#09090b", border: `1px solid ${C.border}`, borderRadius: 6, padding: 14, display: "flex", flexDirection: "column", gap: 10 }}>
+                          <div style={{ backgroundColor: "#09090b", border: `1px solid ${C.border}`, borderRadius: 6, padding: 14, display: "flex", flexDirection: "column", gap: 14 }}>
                             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 12 }}>
                               <span style={{ color: C.muted }}>
-                                Model Used: <strong>{existingPkg.draft.model_id || "deterministic_template_v1"}</strong> | Revision: #{existingPkg.package_revision}
+                                Model Used: <strong>{existingPkg.draft.model_id || "deterministic_template_v2"}</strong> | Revision: #{existingPkg.package_revision}
                               </span>
                               <span style={{ color: existingPkg.status === "ready_for_manual" ? C.green : C.amber, fontWeight: 600 }}>
                                 STATUS: {existingPkg.status.toUpperCase()}
                               </span>
                             </div>
 
-                            {/* Editable Cover Letter Draft */}
+                            {/* Section 1: Job Analysis & Suitability */}
+                            {(existingPkg.draft.job_analysis || existingPkg.draft.candidate_suitability) && (
+                              <div style={{ backgroundColor: "#18181b", padding: 12, borderRadius: 6, fontSize: 13, display: "flex", flexDirection: "column", gap: 6 }}>
+                                <div style={{ fontWeight: 600, color: C.indigo }}>Job Analysis & Candidate Suitability</div>
+                                {existingPkg.draft.job_analysis && <div style={{ color: C.muted }}>{existingPkg.draft.job_analysis}</div>}
+                                {existingPkg.draft.candidate_suitability && <div>{existingPkg.draft.candidate_suitability}</div>}
+                              </div>
+                            )}
+
+                            {/* Section 2: Skills Breakdown */}
+                            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 10, fontSize: 12 }}>
+                              {existingPkg.draft.required_skills && existingPkg.draft.required_skills.length > 0 && (
+                                <div style={{ backgroundColor: "#18181b", padding: 10, borderRadius: 6 }}>
+                                  <div style={{ fontWeight: 600, color: C.green, marginBottom: 4 }}>Required Skills</div>
+                                  <div>{existingPkg.draft.required_skills.join(", ")}</div>
+                                </div>
+                              )}
+                              {existingPkg.draft.preferred_skills && existingPkg.draft.preferred_skills.length > 0 && (
+                                <div style={{ backgroundColor: "#18181b", padding: 10, borderRadius: 6 }}>
+                                  <div style={{ fontWeight: 600, color: C.indigo, marginBottom: 4 }}>Preferred Skills</div>
+                                  <div>{existingPkg.draft.preferred_skills.join(", ")}</div>
+                                </div>
+                              )}
+                              {existingPkg.draft.relevant_projects && existingPkg.draft.relevant_projects.length > 0 && (
+                                <div style={{ backgroundColor: "#18181b", padding: 10, borderRadius: 6 }}>
+                                  <div style={{ fontWeight: 600, color: "#a855f7", marginBottom: 4 }}>Relevant Projects</div>
+                                  <div>{existingPkg.draft.relevant_projects.join("; ")}</div>
+                                </div>
+                              )}
+                            </div>
+
+                            {/* Section 3: Editable Cover Letter Draft */}
                             {editingLetter && editingLetter.id === existingPkg.id ? (
                               <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                                <div style={{ fontWeight: 600, fontSize: 13 }}>Edit Cover Letter:</div>
                                 <textarea
                                   value={editingLetter.text}
                                   onChange={(e) => setEditingLetter({ id: existingPkg.id, text: e.target.value })}
-                                  rows={6}
-                                  style={{ width: "100%", padding: 10, backgroundColor: "#18181b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6 }}
+                                  rows={8}
+                                  style={{ width: "100%", padding: 10, backgroundColor: "#18181b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6, fontSize: 13 }}
                                 />
                                 <div style={{ display: "flex", gap: 8 }}>
                                   <button
@@ -1733,11 +1765,11 @@ export default function App() {
                               </div>
                             ) : (
                               <div>
-                                <div style={{ fontSize: 12, color: C.muted, marginBottom: 4 }}>Cover Letter Note:</div>
-                                <div style={{ whiteSpace: "pre-wrap", fontSize: 13, backgroundColor: "#18181b", padding: 12, borderRadius: 6, maxHeight: 150, overflowY: "auto" }}>
+                                <div style={{ fontSize: 13, fontWeight: 600, color: C.text, marginBottom: 4 }}>Tailored Cover Letter:</div>
+                                <div style={{ whiteSpace: "pre-wrap", fontSize: 13, backgroundColor: "#18181b", padding: 12, borderRadius: 6, maxHeight: 180, overflowY: "auto", border: `1px solid ${C.border}` }}>
                                   {existingPkg.draft.cover_letter}
                                 </div>
-                                <div style={{ marginTop: 8, display: "flex", gap: 8 }}>
+                                <div style={{ marginTop: 8, display: "flex", gap: 8, flexWrap: "wrap" }}>
                                   <button
                                     onClick={() => setEditingLetter({ id: existingPkg.id, text: existingPkg.draft.cover_letter })}
                                     style={{ padding: "4px 10px", backgroundColor: "#27272a", color: C.text, border: "none", borderRadius: 4, cursor: "pointer", fontSize: 12 }}
@@ -1766,6 +1798,44 @@ export default function App() {
                                     Manual Apply Handoff
                                   </button>
                                 </div>
+                              </div>
+                            )}
+
+                            {/* Section 4: Application Answers & Resume Suggestions */}
+                            {((existingPkg.draft.application_answers && Object.keys(existingPkg.draft.application_answers).length > 0) || (existingPkg.draft.resume_suggestions && existingPkg.draft.resume_suggestions.length > 0)) && (
+                              <div style={{ backgroundColor: "#18181b", padding: 12, borderRadius: 6, fontSize: 12, display: "flex", flexDirection: "column", gap: 8 }}>
+                                {existingPkg.draft.application_answers && Object.keys(existingPkg.draft.application_answers).length > 0 && (
+                                  <div>
+                                    <div style={{ fontWeight: 600, color: C.amber, marginBottom: 4 }}>Prepared Application Answers:</div>
+                                    {Object.entries(existingPkg.draft.application_answers).map(([q, a]) => (
+                                      <div key={q} style={{ marginBottom: 4 }}>
+                                        <strong>{q}:</strong> {a}
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                                {existingPkg.draft.resume_suggestions && existingPkg.draft.resume_suggestions.length > 0 && (
+                                  <div>
+                                    <div style={{ fontWeight: 600, color: C.indigo, marginBottom: 4 }}>Resume Tailoring Suggestions:</div>
+                                    <ul style={{ margin: 0, paddingLeft: 18 }}>
+                                      {existingPkg.draft.resume_suggestions.map((s, idx) => (
+                                        <li key={idx}>{s}</li>
+                                      ))}
+                                    </ul>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+
+                            {/* Section 5: Interview Preparation */}
+                            {existingPkg.draft.interview_preparation && existingPkg.draft.interview_preparation.length > 0 && (
+                              <div style={{ backgroundColor: "#18181b", padding: 12, borderRadius: 6, fontSize: 12 }}>
+                                <div style={{ fontWeight: 600, color: C.green, marginBottom: 4 }}>Interview Preparation Highlights:</div>
+                                <ul style={{ margin: 0, paddingLeft: 18 }}>
+                                  {existingPkg.draft.interview_preparation.map((item, idx) => (
+                                    <li key={idx}>{item}</li>
+                                  ))}
+                                </ul>
                               </div>
                             )}
                           </div>

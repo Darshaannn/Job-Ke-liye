@@ -30,23 +30,43 @@ def build_offline_draft(
     Never receives phone, email, or secrets.
     """
     cited_ids = [fid for fid, _, _ in verified_facts]
-    fact_lines = [f"- {key}: {val}" for _, key, val in verified_facts[:5]]
+    fact_lines = [f"- {key}: {val}" for _, key, val in verified_facts[:6]]
     summary_block = "\n".join(fact_lines) if fact_lines else "- (No verified facts provided yet)"
 
     cover_letter = (
-        f"Application for {job.title} at {job.company_name}.\n\n"
-        f"Verified background highlights:\n{summary_block}\n\n"
-        "Please review all fields before manual submission."
+        f"Dear Hiring Team at {job.company_name},\n\n"
+        f"I am writing to express my strong interest in the {job.title} internship opportunity. "
+        f"My background and verified coursework include:\n{summary_block}\n\n"
+        f"I am eager to contribute effectively to {job.company_name} and welcome the opportunity to discuss my qualifications.\n\n"
+        "Sincerely,\nCandidate"
     )
     unknowns: list[str] = []
     if job.stipend_min is None:
         unknowns.append("Confirm stipend/compensation expectations")
 
+    extracted_skills = [val for _, key, val in verified_facts if "skill" in key.lower() or "python" in val.lower()]
+    project_lines = [f"{key}: {val}" for _, key, val in verified_facts if "project" in key.lower()]
+
     return DraftResult(
+        job_analysis=f"Offline deterministic analysis for {job.title} at {job.company_name} ({job.location_text}).",
+        candidate_suitability=f"Match grounded in {len(verified_facts)} verified candidate facts.",
+        required_skills=["Software Engineering", "Problem Solving"],
+        preferred_skills=extracted_skills[:3],
+        skill_gaps=[],
+        relevant_projects=project_lines if project_lines else ["Verified Technical Portfolio Projects"],
         cover_letter=cover_letter,
+        application_answers={
+            f"Why are you interested in {job.company_name}?": f"Passionate about the technology stack and mission of {job.company_name}.",
+            "What relevant experience do you bring?": f"Hands-on work with {', '.join(extracted_skills[:3]) if extracted_skills else 'software systems'}.",
+        },
+        resume_suggestions=["Highlight verified projects matching the role description."],
+        interview_preparation=[f"Review core fundamentals for {job.title}", "Prepare walkthrough of highlighted projects"],
+        missing_information=unknowns,
         cited_fact_ids=cited_ids,
         unknown_questions=unknowns,
         warnings=["Prepared offline using deterministic template; human review required."],
+        model_id="deterministic_template_v2",
+        prompt_version="v2",
     )
 
 

@@ -116,7 +116,17 @@ export interface ActionPackageData {
   payload_hash: string;
   attachment_hash: string;
   draft: {
+    job_analysis?: string;
+    candidate_suitability?: string;
+    required_skills?: string[];
+    preferred_skills?: string[];
+    skill_gaps?: string[];
+    relevant_projects?: string[];
     cover_letter: string;
+    application_answers?: Record<string, string>;
+    resume_suggestions?: string[];
+    interview_preparation?: string[];
+    missing_information?: string[];
     cited_fact_ids: number[];
     unknown_questions: string[];
     warnings: string[];

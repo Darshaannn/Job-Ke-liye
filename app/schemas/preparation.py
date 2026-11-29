@@ -11,13 +11,23 @@ class PackageStatus(StrEnum):
 
 
 class DraftResult(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    cover_letter: str = Field(min_length=1, max_length=4000)
-    cited_fact_ids: list[int]
-    unknown_questions: list[str]
-    warnings: list[str]
+    model_config = ConfigDict(extra="ignore")
+    job_analysis: str = Field(default="", max_length=4000)
+    candidate_suitability: str = Field(default="", max_length=4000)
+    required_skills: list[str] = Field(default_factory=list)
+    preferred_skills: list[str] = Field(default_factory=list)
+    skill_gaps: list[str] = Field(default_factory=list)
+    relevant_projects: list[str] = Field(default_factory=list)
+    cover_letter: str = Field(min_length=1, max_length=6000)
+    application_answers: dict[str, str] = Field(default_factory=dict)
+    resume_suggestions: list[str] = Field(default_factory=list)
+    interview_preparation: list[str] = Field(default_factory=list)
+    missing_information: list[str] = Field(default_factory=list)
+    cited_fact_ids: list[int] = Field(default_factory=list)
+    unknown_questions: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
     model_id: str = "deterministic_template_v1"
-    prompt_version: str = "v1"
+    prompt_version: str = "v2"
 
 
 class ActionPackageCreate(BaseModel):

@@ -31,7 +31,7 @@ def test_template_provider_default():
         verified_facts=[(1, "skill", "Python")],
     )
     res = TemplateAIProvider().generate_draft(job, ctx)
-    assert res.model_id == "deterministic_template_v1"
+    assert "deterministic_template" in res.model_id
     assert 1 in res.cited_fact_ids
 
 
@@ -49,7 +49,7 @@ def test_groq_requires_consent_and_falls_back_on_error():
     # Missing key falls back to template
     no_key = GroqAIProvider(api_key=None, cloud_consent=True)
     res = no_key.generate_draft(job, ctx)
-    assert res.model_id == "deterministic_template_v1"
+    assert "deterministic_template" in res.model_id
 
 
 def test_ollama_falls_back_when_unavailable():
@@ -60,7 +60,7 @@ def test_ollama_falls_back_when_unavailable():
         verified_facts=[(1, "skill", "Python")],
     )
     res = OllamaAIProvider(timeout_s=0.1).generate_draft(job, ctx)
-    assert res.model_id == "deterministic_template_v1"
+    assert "deterministic_template" in res.model_id
     assert any("Ollama unavailable" in w for w in res.warnings)
 
 
