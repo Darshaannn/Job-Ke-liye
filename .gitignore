@@ -30,3 +30,8 @@ frontend/dist/
 Thumbs.db
 .vscode/
 .idea/
+
+# Backups and database exports
+backup_*.json
+*.sql
+*.dump

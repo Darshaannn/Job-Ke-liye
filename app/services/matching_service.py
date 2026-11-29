@@ -82,35 +82,36 @@ def evaluate_eligibility(
     flag_unknown_stipend: bool = True,
     allowed_locations: list[str] | None = None,
     target_roles: list[str] | None = None,
+    internship_duration: str | None = None,
+    joining_availability: str | None = None,
+    posting_freshness_days: int | None = None,
 ) -> tuple[EligibilityStatus, list[str], list[str]]:
     """Deterministic eligibility gates. Hard conflicts -> EXCLUDED; unknowns -> REVIEW."""
     exclusions: list[str] = []
     unknowns: list[str] = []
 
-    # 1. Employment type gate
+    # 1. Whole-word regex matching for internship classification
     emp_type = (job.employment_type or "").lower().strip()
     title_lower = (job.title or "").lower()
-    desc_lower = (job.description_text or "")[:1000].lower()
+    desc_lower = (job.description_text or "")[:1500].lower()
 
+    # Whole-word regex patterns (prevents "Internal Communications" matching "intern")
+    intern_pattern = r"\b(intern|internship|interns|trainee|fellow|fellowship)\b"
     is_intern = (
         emp_type in {"internship", "intern", "trainee", "fellowship"}
-        or "intern" in title_lower
-        or "trainee" in title_lower
-        or "fellowship" in title_lower
-        or "internship" in desc_lower
-    )
-    is_confirmed_senior_or_ft = (
-        emp_type in {"full_time", "full-time", "permanent", "executive"}
-        or "senior" in title_lower
-        or "director" in title_lower
-        or "lead " in title_lower
-        or "manager" in title_lower
-        or "vp " in title_lower
-        or "account executive" in title_lower
+        or bool(re.search(intern_pattern, title_lower))
+        or bool(re.search(r"\b(internship|student trainee|fellowship)\b", desc_lower))
     )
 
-    if is_confirmed_senior_or_ft and not is_intern:
-        exclusions.append(f"Confirmed senior/full-time or non-internship position ('{job.title}')")
+    # Whole-word regex for senior/executive/management/sales non-internships
+    senior_pattern = r"\b(manager|lead|director|senior|sr|sr\.|vp|vice president|head|executive|account executive|sales manager|communications manager)\b"
+    is_senior_or_ft = (
+        emp_type in {"full_time", "full-time", "permanent"}
+        or bool(re.search(senior_pattern, title_lower))
+    )
+
+    if is_senior_or_ft and not is_intern:
+        exclusions.append(f"Confirmed senior/full-time role or non-internship position ('{job.title}')")
     elif not is_intern:
         if emp_type in {"contract", "part_time", "temporary"}:
             unknowns.append(f"Employment type '{job.employment_type}' may be relevant contract/internship; manual review required")
@@ -118,7 +119,6 @@ def evaluate_eligibility(
             exclusions.append(f"Employment type '{job.employment_type}' is not recognized as internship")
 
     # 2. Target domain / role check (if target_roles configured)
-    # If the role is clearly an internship with matching keywords, consider it eligible
     if target_roles:
         matched_role = False
         text_to_check = f"{title_lower} {desc_lower}"
@@ -126,39 +126,60 @@ def evaluate_eligibility(
             role_key = role.lower()
             aliases = SKILL_TAXONOMY.get(role_key, [role_key.replace("_", " ")])
             for alias in aliases:
-                if alias in text_to_check:
+                pattern = r"\b" + re.escape(alias) + r"\b"
+                if re.search(pattern, text_to_check):
                     matched_role = True
                     break
             if matched_role:
                 break
-        # If it's a confirmed internship with software/dev keywords or intern in title, don't flag unknown
         if not matched_role:
-            dev_keywords = {"python", "react", "developer", "engineering", "engineer", "software", "tech", "data", "ai", "coding"}
-            if any(kw in text_to_check for kw in dev_keywords):
+            dev_keywords = ["python", "react", "developer", "engineering", "engineer", "software", "tech", "data", "ai", "coding"]
+            if any(re.search(r"\b" + re.escape(kw) + r"\b", text_to_check) for kw in dev_keywords):
                 matched_role = True
-            elif not ("intern" in title_lower):
+            elif not bool(re.search(intern_pattern, title_lower)):
                 unknowns.append("Job domain does not explicitly match selected target roles")
 
-    # 3. Location / India-remote gate
+    # 3. Location and India-Remote Verification
+    # Differentiate Remote USA / EMEA from Remote India
     loc = (job.location_text or "").lower()
     scope = (job.remote_scope or "").lower()
-    india_eligible = (
-        "india" in loc
-        or "mumbai" in loc
-        or "bengaluru" in loc
-        or "bangalore" in loc
-        or "remote" in loc
-        or "worldwide" in loc
-        or "anywhere" in loc
-        or scope in {"remote_india", "international_remote_india_eligible", "anywhere"}
+
+    # Confirmed incompatible regions (e.g. US only, Americas only, Europe only, UK only)
+    incompatible_geo = [
+        "united states", "usa", "us only", "north america", "san francisco", "new york",
+        "europe", "uk only", "emea only", "germany", "france", "canada", "australia",
+        "london", "california", "texas", "washington", "austin", "seattle"
+    ]
+    confirmed_incompatible = any(re.search(r"\b" + re.escape(geo) + r"\b", loc) for geo in incompatible_geo)
+
+    confirmed_india = (
+        any(re.search(r"\b" + re.escape(ind) + r"\b", loc) for ind in ["india", "mumbai", "bengaluru", "bangalore", "delhi", "hyderabad", "pune", "gurugram", "noida", "chennai"])
+        or scope == "remote_india"
+    )
+
+    confirmed_global_remote = (
+        scope in {"international_remote_india_eligible", "anywhere", "worldwide"}
+        or ("remote" in loc and ("worldwide" in loc or "anywhere" in loc or "global" in loc or "apac" in loc or "india" in loc))
     )
 
     if scope in {"us_only", "eu_only", "ineligible", "north_america_only"}:
         exclusions.append(f"Remote scope '{job.remote_scope}' is strictly not eligible for candidates in India")
-    elif not india_eligible and scope == "unknown":
-        unknowns.append("Location/India-remote eligibility is unknown")
+    elif confirmed_incompatible and not confirmed_india:
+        exclusions.append(f"Location '{job.location_text}' is outside India and not eligible for Indian candidates")
+    elif not confirmed_india and not confirmed_global_remote:
+        # Remote without specified country eligibility -> Needs Review
+        unknowns.append(f"Country eligibility for remote location '{job.location_text}' is unknown; review required")
 
-    # 4. Stipend INR monthly normalization
+    # 4. Posting Freshness Filter
+    if posting_freshness_days and job.posted_at:
+        posted = job.posted_at
+        if posted.tzinfo is None:
+            posted = posted.replace(tzinfo=UTC)
+        age_days = (datetime.now(UTC) - posted).days
+        if age_days > posting_freshness_days:
+            exclusions.append(f"Posting age ({age_days} days) exceeds maximum freshness preference ({posting_freshness_days} days)")
+
+    # 5. Stipend INR monthly normalization
     if job.stipend_min is None or job.stipend_currency is None or job.stipend_period == "unknown":
         if flag_unknown_stipend:
             unknowns.append("Stipend amount, currency, or period is unknown")
@@ -196,6 +217,9 @@ def score_job_for_profile(
         flag_unknown_stipend=prefs.flag_unknown_stipend,
         allowed_locations=[loc.value for loc in prefs.allowed_locations],
         target_roles=[role.value for role in prefs.target_roles],
+        internship_duration=prefs.internship_duration,
+        joining_availability=prefs.joining_availability,
+        posting_freshness_days=prefs.posting_freshness_days,
     )
 
     candidate_chunks = [f"{f.category} {f.fact_key} {f.value}" for f in facts]

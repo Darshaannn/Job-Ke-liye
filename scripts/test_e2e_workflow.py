@@ -1,6 +1,17 @@
+import os
+import sys
 import urllib.request
 import json
 from http.cookiejar import CookieJar
+
+# Safety Gate: Refuse to run against careerpilot_dev
+from app.core.config import get_settings
+configured_db = get_settings().database_url
+if "careerpilot_dev" in configured_db.lower() and os.environ.get("FORCE_DEV_TEST") != "1":
+    print("\n[SAFETY GATE TRIGGERED]")
+    print("Automated test scripts must never run against your development/production database 'careerpilot_dev'.")
+    print("Target 'careerpilot_test' instead to prevent inserting synthetic records into genuine data.")
+    sys.exit(1)
 
 cj = CookieJar()
 opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
