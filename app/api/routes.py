@@ -621,6 +621,83 @@ def run_discovery_scan(
     }
 
 
+@api_router.get("/sources")
+def list_sources(
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> list[dict[str, object]]:
+    from app.models.discovery import Source
+
+    rows = db.scalars(select(Source).order_by(Source.id.asc())).all()
+    return [
+        {
+            "id": r.id,
+            "name": r.name,
+            "board_identifier": r.board_identifier,
+            "enabled": r.enabled,
+            "last_success_at": r.last_success_at.isoformat() if r.last_success_at else None,
+        }
+        for r in rows
+    ]
+
+
+@api_router.post("/sources", status_code=status.HTTP_201_CREATED)
+def upsert_source(
+    payload: dict[str, object],
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    from app.models.discovery import Source
+
+    name = str(payload.get("name", "")).strip().lower()
+    board = str(payload.get("board_identifier", "")).strip()
+    enabled = bool(payload.get("enabled", True))
+    if not name:
+        raise HTTPException(status_code=400, detail={"code": "INVALID_SOURCE", "message": "name required"})
+    row = db.scalar(select(Source).where(Source.name == name))
+    if row is None:
+        row = Source(name=name, board_identifier=board, enabled=enabled)
+        db.add(row)
+    else:
+        row.board_identifier = board
+        row.enabled = enabled
+    db.flush()
+    return {"id": row.id, "name": row.name, "board_identifier": row.board_identifier, "enabled": row.enabled}
+
+
+@api_router.post("/discovery/scan-all")
+def scan_all_enabled_sources(
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+    enc: EncryptionService = Depends(get_encryption_service),
+) -> dict[str, object]:
+    from datetime import UTC, datetime
+    from app.models.discovery import Source
+
+    controls = profile_service.get_controls(db)
+    if not controls.discovery_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"code": "DISCOVERY_PAUSED", "message": "Discovery is paused."},
+        )
+    sources = db.scalars(select(Source).where(Source.enabled.is_(True))).all()
+    results = []
+    for src in sources:
+        if not src.board_identifier:
+            continue
+        provider = src.name.split(":")[0]
+        if provider not in {"greenhouse", "lever", "ashby"}:
+            continue
+        try:
+            res = run_discovery_scan({"source": provider, "board_token": src.board_identifier}, _session, db, enc)
+            src.last_success_at = datetime.now(UTC)
+            results.append({"source": src.name, "status": "ok", **res})
+        except Exception as exc:
+            results.append({"source": src.name, "status": "error", "detail": str(exc)[:120]})
+    db.flush()
+    return {"scanned": len(results), "results": results}
+
+
 @api_router.post("/matches/{match_id}/decision")
 def decide_match(
     match_id: int,

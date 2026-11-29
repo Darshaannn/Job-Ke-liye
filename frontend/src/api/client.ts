@@ -231,3 +231,145 @@ export function createFact(payload: {
 export function deleteFact(factId: number): Promise<void> {
   return apiFetch<void>(`/api/v1/facts/${factId}`, { method: "DELETE" });
 }
+
+export function createPackage(jobId: number): Promise<{
+  id: number;
+  job_id: number;
+  status: string;
+  payload_hash: string;
+  attachment_hash: string;
+  draft: { cover_letter: string; model_id: string };
+}> {
+  return apiFetch("/api/v1/packages", {
+    method: "POST",
+    body: JSON.stringify({ job_id: jobId }),
+  });
+}
+
+export function approvePackage(
+  packageId: number,
+  payload_hash: string,
+  attachment_hash: string
+): Promise<{ nonce: string }> {
+  return apiFetch(`/api/v1/packages/${packageId}/approve`, {
+    method: "POST",
+    body: JSON.stringify({ payload_hash, attachment_hash }),
+  });
+}
+
+export function scanAllSources(): Promise<{ scanned: number; results?: unknown[] }> {
+  return apiFetch("/api/v1/discovery/scan-all", { method: "POST" });
+}
+
+export interface PreferencesData {
+  target_roles: string[];
+  min_stipend_amount: number | null;
+  stipend_currency: string;
+  stipend_period: string;
+  flag_unknown_stipend: boolean;
+  allowed_locations: string[];
+  daily_application_limit: number;
+}
+
+export function fetchPreferences(): Promise<PreferencesData> {
+  return apiFetch<PreferencesData>("/api/v1/preferences");
+}
+
+export function updatePreferences(payload: PreferencesData): Promise<PreferencesData> {
+  return apiFetch<PreferencesData>("/api/v1/preferences", {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export interface SourceItem {
+  id: number;
+  name: string;
+  board_identifier: string;
+  enabled: boolean;
+  last_success_at: string | null;
+}
+
+export function fetchSources(): Promise<SourceItem[]> {
+  return apiFetch<SourceItem[]>("/api/v1/sources");
+}
+
+export function upsertSource(payload: {
+  name: string;
+  board_identifier: string;
+  enabled: boolean;
+}): Promise<SourceItem> {
+  return apiFetch<SourceItem>("/api/v1/sources", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchAiStatus(): Promise<{
+  default_provider: string;
+  groq_configured: boolean;
+  groq_models: string[];
+}> {
+  return apiFetch("/api/v1/ai/status");
+}
+
+export function testGroqConnection(): Promise<{
+  connected: boolean;
+  status_code?: number;
+  detail?: string;
+}> {
+  return apiFetch("/api/v1/ai/test-groq", { method: "POST" });
+}
+
+export function executeApplication(payload: {
+  package_id: number;
+  approval_nonce: string;
+  idempotency_key: string;
+  source_name: string;
+  manual_confirmed: boolean;
+}): Promise<{ status: string; proof_kind: string }> {
+  return apiFetch("/api/v1/applications/execute", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function createCompany(payload: {
+  name: string;
+  official_domain?: string;
+  careers_url?: string;
+  verification_status: "unverified" | "verified";
+  evidence_summary: string;
+}): Promise<{ id: number; name: string }> {
+  return apiFetch("/api/v1/companies", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function createContact(payload: {
+  company_id: number;
+  full_name: string;
+  role_title: string;
+  email?: string;
+  linkedin_url?: string;
+  source_url?: string;
+  is_verified_hiring_contact: boolean;
+}): Promise<{ id: number; full_name: string }> {
+  return apiFetch("/api/v1/contacts", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function createOutreachDraft(payload: {
+  company_id: number;
+  contact_id: number;
+  channel: "linkedin_manual" | "email_draft";
+  outreach_type: "speculative" | "post_application";
+}): Promise<{ id: number; subject: string; body_text: string; status: string }> {
+  return apiFetch("/api/v1/outreach/drafts", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}

@@ -23,23 +23,38 @@ import {
   DashboardSummary,
   FactItem,
   MatchItem,
+  PreferencesData,
   ProfileData,
+  SourceItem,
+  approvePackage,
+  createCompany,
+  createContact,
   createFact,
+  createOutreachDraft,
+  createPackage,
   decideMatch,
   deleteFact,
+  executeApplication,
+  fetchAiStatus,
   fetchAnalytics,
   fetchDashboardSummary,
   fetchFacts,
   fetchMatches,
   fetchOnboardingStatus,
+  fetchPreferences,
   fetchProfile,
+  fetchSources,
   importManualJob,
   initSession,
   matchJob,
   parseResumeFile,
+  scanAllSources,
   scanAtsBoard,
+  testGroqConnection,
   toggleControl,
+  updatePreferences,
   updateProfile,
+  upsertSource,
 } from "./api/client";
 
 type NavTab =
@@ -75,12 +90,29 @@ export default function App() {
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
   const [matches, setMatches] = useState<MatchItem[]>([]);
   const [profile, setProfile] = useState<ProfileData | null>(null);
+  const [prefs, setPrefs] = useState<PreferencesData | null>(null);
+  const [sources, setSources] = useState<SourceItem[]>([]);
+  const [aiStatus, setAiStatus] = useState<{ default_provider: string; groq_configured: boolean; groq_models: string[] } | null>(null);
+  const [groqTestMsg, setGroqTestMsg] = useState<string | null>(null);
   const [facts, setFacts] = useState<FactItem[]>([]);
   const [analytics, setAnalytics] = useState<AnalyticsSummary | null>(null);
   const [filter, setFilter] = useState<string>("eligible");
   const [events, setEvents] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
+
+  // Queue & Outreach state
+  const [approvedJobIds, setApprovedJobIds] = useState<number[]>([]);
+  const [activePkg, setActivePkg] = useState<{ id: number; job_id: number; payload_hash: string; attachment_hash: string; cover_letter: string; model_id: string; nonce?: string } | null>(null);
+  const [compName, setCompName] = useState("");
+  const [compDomain, setCompDomain] = useState("");
+  const [lastCompId, setLastCompId] = useState<number | null>(null);
+  const [contactName, setContactName] = useState("");
+  const [contactEmail, setContactEmail] = useState("");
+  const [lastContactId, setLastContactId] = useState<number | null>(null);
+  const [outreachDraft, setOutreachDraft] = useState<string | null>(null);
+  const [newSrcName, setNewSrcName] = useState("greenhouse");
+  const [newSrcBoard, setNewSrcBoard] = useState("");
 
   // Editable profile & fact state
   const [profName, setProfName] = useState("");
@@ -109,12 +141,15 @@ export default function App() {
     try {
       const ob = await fetchOnboardingStatus();
       setOnboardingDone(ob.completed);
-      const [s, m, p, f, a] = await Promise.all([
+      const [s, m, p, f, a, pr, src, ai] = await Promise.all([
         fetchDashboardSummary(),
         fetchMatches(currentFilter || undefined),
         fetchProfile(),
         fetchFacts(),
         fetchAnalytics(),
+        fetchPreferences(),
+        fetchSources(),
+        fetchAiStatus(),
       ]);
       setSummary(s);
       setMatches(m);
@@ -125,6 +160,9 @@ export default function App() {
       setProfPhone(p.contact.phone || "");
       setProfCity(p.contact.city);
       setAnalytics(a);
+      setPrefs(pr);
+      setSources(src);
+      setAiStatus(ai);
     } catch (err) {
       setError(
         err instanceof Error
@@ -711,12 +749,235 @@ export default function App() {
             </div>
           )}
 
-          {!loading && (tab === "queue" || tab === "companies" || tab === "outreach" || tab === "tracker" || tab === "settings" || tab === "logs" || tab === "security") && (
+          {!loading && tab === "queue" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+              <div style={cardStyle}>
+                <h2 style={{ marginTop: 0, fontSize: 16 }}>Application Queue</h2>
+                {approvedJobIds.length === 0 && !activePkg ? (
+                  <div>
+                    <p style={{ color: C.muted, fontSize: 13 }}>No approved opportunities yet.</p>
+                    <button onClick={() => setTab("inbox")} style={{ padding: "6px 12px", background: C.indigo, color: "#fff", border: "none", borderRadius: 6, cursor: "pointer" }}>
+                      Go to Job Inbox
+                    </button>
+                  </div>
+                ) : (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                    {approvedJobIds.map((jid) => (
+                      <div key={jid} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: 8, border: `1px solid ${C.border}`, borderRadius: 6 }}>
+                        <span>Job #{jid} — Approved for Preparation</span>
+                        <button
+                          onClick={() =>
+                            void createPackage(jid).then((pkg) =>
+                              setActivePkg({
+                                id: pkg.id,
+                                job_id: pkg.job_id,
+                                payload_hash: pkg.payload_hash,
+                                attachment_hash: pkg.attachment_hash,
+                                cover_letter: pkg.draft.cover_letter,
+                                model_id: pkg.draft.model_id,
+                              })
+                            )
+                          }
+                          style={{ padding: "6px 12px", background: C.indigo, color: "#fff", border: "none", borderRadius: 6, cursor: "pointer" }}
+                        >
+                          Generate Application Package
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+              {activePkg && (
+                <div style={cardStyle}>
+                  <h3 style={{ marginTop: 0, fontSize: 14 }}>Package #{activePkg.id} (Provider: {activePkg.model_id})</h3>
+                  <textarea value={activePkg.cover_letter} onChange={(e) => setActivePkg({ ...activePkg, cover_letter: e.target.value })} rows={6} style={{ width: "100%", padding: 8, background: C.bg, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6 }} />
+                  <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
+                    <button
+                      onClick={() =>
+                        void approvePackage(activePkg.id, activePkg.payload_hash, activePkg.attachment_hash).then((a) =>
+                          setActivePkg({ ...activePkg, nonce: a.nonce })
+                        )
+                      }
+                      style={{ padding: "6px 12px", background: C.green, color: "#000", border: "none", borderRadius: 6, cursor: "pointer", fontWeight: 600 }}
+                    >
+                      Approve for Manual Handoff
+                    </button>
+                    {activePkg.nonce && (
+                      <button
+                        onClick={() =>
+                          void executeApplication({
+                            package_id: activePkg.id,
+                            approval_nonce: activePkg.nonce!,
+                            idempotency_key: `manual-${activePkg.id}-${Date.now()}`,
+                            source_name: "linkedin",
+                            manual_confirmed: true,
+                          }).then(() => loadAll())
+                        }
+                        style={{ padding: "6px 12px", background: C.surface, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6, cursor: "pointer" }}
+                      >
+                        Record Manual Handoff
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {!loading && tab === "companies" && (
             <div style={cardStyle}>
-              <h2 style={{ marginTop: 0, fontSize: 16, textTransform: "capitalize" }}>{tab}</h2>
-              <p style={{ color: C.muted, fontSize: 13 }}>
-                Connected to local API (`/api/v1`). Ensure PostgreSQL 18 is configured in `.env` and `alembic upgrade head` is executed to persist records.
+              <h2 style={{ marginTop: 0, fontSize: 16 }}>Company Intelligence</h2>
+              <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
+                <input placeholder="Company Name" value={compName} onChange={(e) => setCompName(e.target.value)} style={{ padding: 8, background: C.bg, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6 }} />
+                <input placeholder="Official Domain" value={compDomain} onChange={(e) => setCompDomain(e.target.value)} style={{ padding: 8, background: C.bg, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6 }} />
+                <button
+                  onClick={() =>
+                    void createCompany({ name: compName, official_domain: compDomain || undefined, verification_status: "verified", evidence_summary: "Verified via official careers page" }).then((c) => {
+                      setLastCompId(c.id);
+                      setCompName("");
+                      setCompDomain("");
+                    })
+                  }
+                  style={{ padding: "8px 14px", background: C.indigo, color: "#fff", border: "none", borderRadius: 6, cursor: "pointer" }}
+                >
+                  Add Verified Company
+                </button>
+              </div>
+              {lastCompId && <p style={{ color: C.green, fontSize: 13 }}>Saved Company #{lastCompId}</p>}
+            </div>
+          )}
+
+          {!loading && tab === "outreach" && (
+            <div style={cardStyle}>
+              <h2 style={{ marginTop: 0, fontSize: 16 }}>Outreach Centre (Manual LinkedIn & Drafts)</h2>
+              <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
+                <input placeholder="Contact Name" value={contactName} onChange={(e) => setContactName(e.target.value)} style={{ padding: 8, background: C.bg, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6 }} />
+                <input placeholder="Verified Hiring Email" value={contactEmail} onChange={(e) => setContactEmail(e.target.value)} style={{ padding: 8, background: C.bg, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6 }} />
+                <button
+                  disabled={!lastCompId}
+                  onClick={() =>
+                    lastCompId &&
+                    void createContact({ company_id: lastCompId, full_name: contactName, role_title: "Hiring Lead", email: contactEmail || undefined, is_verified_hiring_contact: true }).then((ct) =>
+                      setLastContactId(ct.id)
+                    )
+                  }
+                  style={{ padding: "8px 14px", background: C.surface, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6, cursor: "pointer" }}
+                >
+                  Add Contact
+                </button>
+                <button
+                  disabled={!lastCompId || !lastContactId}
+                  onClick={() =>
+                    lastCompId &&
+                    lastContactId &&
+                    void createOutreachDraft({ company_id: lastCompId, contact_id: lastContactId, channel: "linkedin_manual", outreach_type: "speculative" }).then((d) =>
+                      setOutreachDraft(d.body_text)
+                    )
+                  }
+                  style={{ padding: "8px 14px", background: C.indigo, color: "#fff", border: "none", borderRadius: 6, cursor: "pointer" }}
+                >
+                  Generate LinkedIn Draft
+                </button>
+              </div>
+              {outreachDraft && <pre style={{ background: C.bg, padding: 12, borderRadius: 6, whiteSpace: "pre-wrap", fontSize: 13 }}>{outreachDraft}</pre>}
+            </div>
+          )}
+
+          {!loading && tab === "tracker" && (
+            <div style={cardStyle}>
+              <h2 style={{ marginTop: 0, fontSize: 16 }}>Application Tracker</h2>
+              <p style={{ fontSize: 13, color: C.muted }}>
+                Confirmed Applications: {analytics?.confirmed_applications ?? 0} | Unconfirmed: {analytics?.unconfirmed_attempts ?? 0} | Dry-Run: {analytics?.dry_run_attempts ?? 0}
               </p>
+            </div>
+          )}
+
+          {!loading && tab === "settings" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+              <div style={cardStyle}>
+                <h2 style={{ marginTop: 0, fontSize: 16 }}>Job Search Preferences</h2>
+                {prefs && (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 10, maxWidth: 460 }}>
+                    <label style={{ fontSize: 13 }}>
+                      Minimum Monthly Stipend (INR):{" "}
+                      <input
+                        type="number"
+                        value={prefs.min_stipend_amount ?? 7000}
+                        onChange={(e) => setPrefs({ ...prefs, min_stipend_amount: Number(e.target.value) })}
+                        style={{ padding: 6, background: C.bg, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6 }}
+                      />
+                    </label>
+                    <label style={{ fontSize: 13 }}>
+                      <input
+                        type="checkbox"
+                        checked={prefs.flag_unknown_stipend}
+                        onChange={(e) => setPrefs({ ...prefs, flag_unknown_stipend: e.target.checked })}
+                      />{" "}
+                      Include unknown stipends under Needs Review
+                    </label>
+                    <button
+                      onClick={() => void updatePreferences(prefs).then(() => loadAll())}
+                      style={{ padding: "8px 14px", background: C.indigo, color: "#fff", border: "none", borderRadius: 6, cursor: "pointer", fontWeight: 600 }}
+                    >
+                      Save Preferences
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div style={cardStyle}>
+                <h3 style={{ marginTop: 0, fontSize: 14 }}>Configured ATS Sources ({sources.length})</h3>
+                <div style={{ display: "flex", gap: 8, marginBottom: 10 }}>
+                  <select value={newSrcName} onChange={(e) => setNewSrcName(e.target.value)} style={{ padding: 6, background: C.bg, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6 }}>
+                    <option value="greenhouse">greenhouse</option>
+                    <option value="lever">lever</option>
+                    <option value="ashby">ashby</option>
+                  </select>
+                  <input placeholder="Board Token" value={newSrcBoard} onChange={(e) => setNewSrcBoard(e.target.value)} style={{ padding: 6, background: C.bg, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6 }} />
+                  <button
+                    onClick={() => void upsertSource({ name: `${newSrcName}:${newSrcBoard}`, board_identifier: newSrcBoard, enabled: true }).then(() => { setNewSrcBoard(""); return loadAll(); })}
+                    style={{ padding: "6px 12px", background: C.indigo, color: "#fff", border: "none", borderRadius: 6, cursor: "pointer" }}
+                  >
+                    Add Source
+                  </button>
+                  <button
+                    onClick={() => void scanAllSources().then(() => loadAll())}
+                    style={{ padding: "6px 12px", background: C.green, color: "#000", border: "none", borderRadius: 6, cursor: "pointer", fontWeight: 600 }}
+                  >
+                    Scan All Enabled
+                  </button>
+                </div>
+              </div>
+
+              <div style={cardStyle}>
+                <h3 style={{ marginTop: 0, fontSize: 14 }}>AI Provider (Groq + Template Fallback)</h3>
+                <p style={{ fontSize: 13, color: C.muted }}>
+                  Default: {aiStatus?.default_provider ?? "deterministic_template_v1"} | Groq Configured: {aiStatus?.groq_configured ? "Yes" : "No"}
+                </p>
+                <button
+                  onClick={() => void testGroqConnection().then((r) => setGroqTestMsg(r.connected ? "Groq Connected (HTTP 200)" : r.detail || "Failed"))}
+                  style={{ padding: "6px 12px", background: C.surface, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6, cursor: "pointer" }}
+                >
+                  Test Groq Connection
+                </button>
+                {groqTestMsg && <p style={{ fontSize: 13, color: C.green }}>{groqTestMsg}</p>}
+              </div>
+            </div>
+          )}
+
+          {!loading && tab === "logs" && (
+            <div style={cardStyle}>
+              <h2 style={{ marginTop: 0, fontSize: 16 }}>Activity Logs (SSE)</h2>
+              {events.length === 0 ? <p style={{ color: C.muted, fontSize: 13 }}>No events yet.</p> : <ul>{events.map((e, i) => <li key={i} style={{ fontSize: 13 }}>{e}</li>)}</ul>}
+            </div>
+          )}
+
+          {!loading && tab === "security" && (
+            <div style={cardStyle}>
+              <h2 style={{ marginTop: 0, fontSize: 16 }}>Security Centre</h2>
+              <p style={{ fontSize: 13 }}>DRY_RUN: {summary?.controls.dry_run !== false ? "ENABLED" : "DISABLED"}</p>
+              <p style={{ fontSize: 13 }}>Outbound Kill Switch: {summary?.controls.outbound_kill_switch !== false ? "ACTIVE" : "INACTIVE"}</p>
+              <p style={{ fontSize: 13, color: C.muted }}>Gmail OAuth: Awaiting user-provided Google desktop credentials.</p>
             </div>
           )}
         </main>

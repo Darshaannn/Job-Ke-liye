@@ -53,7 +53,11 @@ def create_action_package(
     db: Session,
     enc: EncryptionService,
     payload: ActionPackageCreate,
+    cloud_consent: bool = False,
 ) -> ActionPackageOut:
+    from app.core.config import get_settings
+    from app.services.ai_provider import GroqAIProvider, SanitizedPromptContext, TemplateAIProvider
+
     job = db.get(Job, payload.job_id)
     if job is None:
         raise ValueError("Job not found")
@@ -62,7 +66,16 @@ def create_action_package(
     all_facts = profile_service.list_facts(db, enc)
     verified = [(f.id, f.fact_key, f.value) for f in all_facts if f.status == "verified"]
 
-    draft = build_offline_draft(job, verified)
+    ctx = SanitizedPromptContext(
+        job_title=job.title,
+        company_name=job.company_name,
+        verified_facts=verified,
+    )
+    groq_key = get_settings().groq_api_key
+    if cloud_consent and groq_key:
+        draft = GroqAIProvider(api_key=groq_key, cloud_consent=True).generate_draft(job, ctx)
+    else:
+        draft = TemplateAIProvider().generate_draft(job, ctx)
     status = PackageStatus.NEEDS_INPUT if draft.unknown_questions else PackageStatus.READY_FOR_REVIEW
 
     canonical_payload = draft.model_dump_json()
