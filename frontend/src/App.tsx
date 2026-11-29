@@ -554,6 +554,18 @@ export default function App() {
     }
   }
 
+  // Handler: Save Outreach Draft Edit
+  async function handleSaveDraftEdit(draftId: number, subject: string, bodyText: string) {
+    try {
+      await updateOutreachDraft(draftId, { subject, body_text: bodyText });
+      setEditingDraft(null);
+      await loadAll();
+      alert("Outreach draft saved successfully!");
+    } catch (err) {
+      alert("Failed to save draft: " + (err instanceof Error ? err.message : String(err)));
+    }
+  }
+
   // Handler: Update Tracker Status
   async function handleUpdateTrackerStatus(matchId: number, status: string, notes?: string) {
     try {
@@ -1903,7 +1915,7 @@ export default function App() {
                   <p style={{ color: C.muted, fontSize: 13 }}>Run Live Discovery to automatically populate verified employers.</p>
                 </div>
               ) : (
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(320px, 1fr))", gap: 14 }}>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(340px, 1fr))", gap: 14 }}>
                   {companies.map((c) => (
                     <div key={c.id} style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 16, display: "flex", flexDirection: "column", gap: 10 }}>
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
@@ -1911,16 +1923,45 @@ export default function App() {
                           <div style={{ fontWeight: 700, fontSize: 15 }}>{c.name}</div>
                           <div style={{ fontSize: 12, color: C.muted }}>Domain: {c.official_domain || "unknown"}</div>
                         </div>
-                        <span style={{ fontSize: 11, padding: "2px 6px", borderRadius: 4, backgroundColor: "#22c55e22", color: C.green, fontWeight: 600 }}>
+                        <span style={{ fontSize: 11, padding: "2px 6px", borderRadius: 4, backgroundColor: c.verification_status === "verified" ? "#22c55e22" : "#eab30822", color: c.verification_status === "verified" ? C.green : "#eab308", fontWeight: 600 }}>
                           {c.verification_status.toUpperCase()}
                         </span>
                       </div>
-                      <div style={{ fontSize: 12, color: C.muted, backgroundColor: "#09090b", padding: 8, borderRadius: 4 }}>
-                        {c.evidence_summary || "Automated discovery verified record."}
+                      
+                      {c.description && (
+                        <div style={{ fontSize: 12, color: "#d4d4d8", lineHeight: 1.4 }}>
+                          {c.description}
+                        </div>
+                      )}
+
+                      <div style={{ fontSize: 11, color: C.muted, backgroundColor: "#09090b", padding: 8, borderRadius: 4, display: "flex", flexDirection: "column", gap: 4 }}>
+                        <div><strong>Evidence:</strong> {c.evidence_summary || "Automated discovery verified record."}</div>
+                        {c.last_researched_at && (
+                          <div style={{ fontSize: 10, color: "#71717a" }}>
+                            Researched on: {new Date(c.last_researched_at).toLocaleString()}
+                          </div>
+                        )}
                       </div>
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+
+                      {c.technologies && c.technologies.length > 0 && (
+                        <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+                          {c.technologies.slice(0, 6).map((tech, idx) => (
+                            <span key={idx} style={{ fontSize: 10, padding: "2px 6px", borderRadius: 4, backgroundColor: "#27272a", color: "#a1a1aa" }}>
+                              {tech}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      {c.internship_opportunities && c.internship_opportunities.length > 0 && (
+                        <div style={{ fontSize: 11, color: "#38bdf8", backgroundColor: "#0284c715", padding: "4px 8px", borderRadius: 4 }}>
+                          <strong>Active Internships:</strong> {c.internship_opportunities.slice(0, 2).join(", ")}
+                        </div>
+                      )}
+
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "auto", paddingTop: 8 }}>
                         {c.careers_url ? (
-                          <a href={c.careers_url} target="_blank" rel="noreferrer" style={{ color: C.indigo, fontSize: 12, display: "flex", alignItems: "center", gap: 4 }}>
+                          <a href={c.careers_url} target="_blank" rel="noreferrer" style={{ color: C.indigo, fontSize: 12, display: "flex", alignItems: "center", gap: 4, textDecoration: "none" }}>
                             <span>Careers Page</span>
                             <ExternalLink size={11} />
                           </a>
@@ -1965,6 +2006,10 @@ export default function App() {
                           const cts = await fetchContacts(cid);
                           setContacts(cts);
                           if (cts.length > 0) setSelectedContactId(cts[0].id);
+                          else setSelectedContactId(null);
+                        } else {
+                          setContacts([]);
+                          setSelectedContactId(null);
                         }
                       }}
                       style={{ width: "100%", padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6 }}
@@ -1978,23 +2023,50 @@ export default function App() {
 
                   <div>
                     <label style={{ fontSize: 12, color: C.muted, display: "block", marginBottom: 4 }}>Verified Hiring Contact</label>
-                    <select
-                      value={selectedContactId || ""}
-                      onChange={(e) => setSelectedContactId(parseInt(e.target.value, 10) || null)}
-                      style={{ width: "100%", padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6 }}
-                    >
-                      {contacts.length === 0 ? (
-                        <option value="">No contacts found (Click Research Company first)</option>
-                      ) : (
-                        contacts.map((ct) => (
+                    {contacts.length === 0 ? (
+                      <div style={{ padding: "8px 12px", backgroundColor: "#18181b", border: `1px dashed ${C.border}`, borderRadius: 6, fontSize: 12, color: "#a1a1aa" }}>
+                        No verified hiring contact found. Research company or add a verified contact to generate outreach.
+                      </div>
+                    ) : (
+                      <select
+                        value={selectedContactId || ""}
+                        onChange={(e) => setSelectedContactId(parseInt(e.target.value, 10) || null)}
+                        style={{ width: "100%", padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6 }}
+                      >
+                        {contacts.map((ct) => (
                           <option key={ct.id} value={ct.id}>
-                            {ct.full_name} ({ct.role_title})
+                            {ct.full_name} ({ct.role_title}){ct.opted_out ? " [OPTED OUT]" : ""}
                           </option>
-                        ))
-                      )}
-                    </select>
+                        ))}
+                      </select>
+                    )}
                   </div>
                 </div>
+
+                {/* Selected Contact details & Safe LinkedIn Handoff */}
+                {selectedContactId && (() => {
+                  const ct = contacts.find((c) => c.id === selectedContactId);
+                  if (!ct) return null;
+                  return (
+                    <div style={{ padding: 10, backgroundColor: "#09090b", borderRadius: 6, fontSize: 12, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                      <div>
+                        <span style={{ color: C.muted }}>Role: </span><span style={{ fontWeight: 600 }}>{ct.role_title}</span>
+                        {ct.email && <span style={{ marginLeft: 12, color: C.muted }}>Email: <span style={{ color: C.text }}>{ct.email}</span></span>}
+                      </div>
+                      {ct.linkedin_url && (
+                        <a
+                          href={ct.linkedin_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          style={{ color: "#38bdf8", display: "flex", alignItems: "center", gap: 4, textDecoration: "none", fontWeight: 600 }}
+                        >
+                          <span>Open LinkedIn Profile</span>
+                          <ExternalLink size={12} />
+                        </a>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
                   <div>
@@ -2004,7 +2076,7 @@ export default function App() {
                       onChange={(e) => setOutreachChannel(e.target.value as any)}
                       style={{ width: "100%", padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6 }}
                     >
-                      <option value="linkedin_manual">LinkedIn Message (Manual)</option>
+                      <option value="linkedin_manual">LinkedIn Message (&lt;280 chars, Manual)</option>
                       <option value="email_draft">Email Draft</option>
                     </select>
                   </div>
@@ -2016,14 +2088,15 @@ export default function App() {
                       style={{ width: "100%", padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6 }}
                     >
                       <option value="speculative">Speculative Inquiry</option>
-                      <option value="post_application">Follow-up After Application</option>
+                      <option value="post_application">Follow-up After Application (Requires Tracker item)</option>
                     </select>
                   </div>
                 </div>
 
                 <button
                   onClick={handleGenerateOutreach}
-                  style={{ padding: "10px 16px", backgroundColor: C.indigo, color: "#fff", border: "none", borderRadius: 6, cursor: "pointer", fontWeight: 600, alignSelf: "flex-start" }}
+                  disabled={!selectedContactId}
+                  style={{ padding: "10px 16px", backgroundColor: selectedContactId ? C.indigo : "#3f3f46", color: "#fff", border: "none", borderRadius: 6, cursor: selectedContactId ? "pointer" : "not-allowed", fontWeight: 600, alignSelf: "flex-start" }}
                 >
                   Generate Personalized Draft
                 </button>
@@ -2044,21 +2117,63 @@ export default function App() {
                           </span>
                           <span style={{ color: C.green, fontWeight: 600 }}>STATUS: {d.status.toUpperCase()}</span>
                         </div>
-                        {d.subject && <div style={{ fontWeight: 600, fontSize: 14 }}>Subject: {d.subject}</div>}
-                        <div style={{ whiteSpace: "pre-wrap", fontSize: 13, backgroundColor: "#18181b", padding: 10, borderRadius: 4 }}>
-                          {d.body_text}
-                        </div>
-                        <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
-                          <button
-                            onClick={() => {
-                              navigator.clipboard.writeText(d.body_text);
-                              alert("Draft message copied to clipboard!");
-                            }}
-                            style={{ padding: "4px 10px", backgroundColor: "#27272a", color: C.text, border: "none", borderRadius: 4, cursor: "pointer", fontSize: 12 }}
-                          >
-                            Copy Draft
-                          </button>
-                        </div>
+                        {editingDraft?.id === d.id ? (
+                          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                            {d.channel === "email_draft" && (
+                              <input
+                                type="text"
+                                value={editingDraft.subject}
+                                onChange={(e) => setEditingDraft({ ...editingDraft, subject: e.target.value })}
+                                style={{ width: "100%", padding: 8, backgroundColor: "#18181b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 4, fontSize: 13 }}
+                                placeholder="Subject"
+                              />
+                            )}
+                            <textarea
+                              rows={5}
+                              value={editingDraft.text}
+                              onChange={(e) => setEditingDraft({ ...editingDraft, text: e.target.value })}
+                              style={{ width: "100%", padding: 8, backgroundColor: "#18181b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 4, fontSize: 13, fontFamily: "monospace" }}
+                            />
+                            <div style={{ display: "flex", gap: 8 }}>
+                              <button
+                                onClick={() => handleSaveDraftEdit(d.id, editingDraft.subject, editingDraft.text)}
+                                style={{ padding: "4px 12px", backgroundColor: C.indigo, color: "#fff", border: "none", borderRadius: 4, cursor: "pointer", fontSize: 12, fontWeight: 600 }}
+                              >
+                                Save Changes
+                              </button>
+                              <button
+                                onClick={() => setEditingDraft(null)}
+                                style={{ padding: "4px 10px", backgroundColor: "#27272a", color: C.text, border: "none", borderRadius: 4, cursor: "pointer", fontSize: 12 }}
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <>
+                            {d.subject && <div style={{ fontWeight: 600, fontSize: 14 }}>Subject: {d.subject}</div>}
+                            <div style={{ whiteSpace: "pre-wrap", fontSize: 13, backgroundColor: "#18181b", padding: 10, borderRadius: 4 }}>
+                              {d.body_text}
+                            </div>
+                            <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
+                              <button
+                                onClick={() => {
+                                  navigator.clipboard.writeText(d.body_text);
+                                  alert("Draft message copied to clipboard!");
+                                }}
+                                style={{ padding: "4px 10px", backgroundColor: "#27272a", color: C.text, border: "none", borderRadius: 4, cursor: "pointer", fontSize: 12 }}
+                              >
+                                Copy Draft
+                              </button>
+                              <button
+                                onClick={() => setEditingDraft({ id: d.id, text: d.body_text, subject: d.subject || "" })}
+                                style={{ padding: "4px 10px", backgroundColor: "#27272a", color: C.text, border: "none", borderRadius: 4, cursor: "pointer", fontSize: 12 }}
+                              >
+                                Edit Draft
+                              </button>
+                            </div>
+                          </>
+                        )}
                       </div>
                     ))}
                   </div>

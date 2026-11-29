@@ -143,6 +143,13 @@ export interface CompanyData {
   careers_url: string | null;
   verification_status: string;
   evidence_summary: string;
+  description?: string | null;
+  products_services?: string | null;
+  industry?: string | null;
+  locations?: string[] | null;
+  technologies?: string[] | null;
+  internship_opportunities?: string[] | null;
+  last_researched_at?: string | null;
   created_at: string;
 }
 

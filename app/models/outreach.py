@@ -19,6 +19,13 @@ class Company(Base):
         String(32), nullable=False, default="unverified"
     )
     evidence_summary: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    products_services: Mapped[str | None] = mapped_column(Text, nullable=True)
+    industry: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    locations: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    technologies: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    internship_opportunities: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_researched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, nullable=False
     )

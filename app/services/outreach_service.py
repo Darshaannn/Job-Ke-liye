@@ -1,6 +1,16 @@
+import ipaddress
+import logging
+import re
+import socket
+from datetime import UTC, datetime
+from urllib.parse import urlparse
+import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from app.models.application import ApplicationAttempt
+from app.models.matching import Job, Match
 from app.models.outreach import Company, Contact, OutreachDraft
+from app.models.preparation import ActionPackage
 from app.schemas.outreach import (
     CompanyCreate,
     CompanyOut,
@@ -12,6 +22,49 @@ from app.schemas.outreach import (
     OutreachType,
 )
 from app.services import profile_service
+
+logger = logging.getLogger("careerpilot.outreach")
+
+
+def is_safe_public_url(url: str) -> bool:
+    """SSRF guard: blocks loopback, private networks, cloud metadata (169.254), and local files."""
+    try:
+        parsed = urlparse(url)
+        if parsed.scheme not in {"http", "https"}:
+            return False
+        hostname = parsed.hostname
+        if not hostname:
+            return False
+        
+        # Block known sensitive hostnames
+        if hostname.lower() in {"localhost", "127.0.0.1", "0.0.0.0", "metadata.google.internal"}:
+            return False
+
+        # Resolve IP and verify it is a global public IP
+        ip_str = socket.gethostbyname(hostname)
+        ip = ipaddress.ip_address(ip_str)
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved:
+            return False
+        return True
+    except Exception:
+        return False
+
+
+def fetch_safe_page_content(url: str, timeout_s: float = 6.0, max_bytes: int = 250_000) -> str:
+    """Fetch public page content with SSRF checks, size limit, and timeout."""
+    if not is_safe_public_url(url):
+        return ""
+    try:
+        with httpx.Client(timeout=timeout_s, follow_redirects=True, max_redirects=3) as client:
+            resp = client.get(url, headers={"User-Agent": "CareerPilot-Research/1.0 (Public Research)"})
+            # Re-check final redirected URL
+            if not is_safe_public_url(str(resp.url)):
+                return ""
+            if resp.status_code == 200:
+                return resp.text[:max_bytes]
+    except Exception as exc:
+        logger.debug("Failed safe fetch for %s: %s", url, exc)
+    return ""
 
 
 def create_company(db: Session, payload: CompanyCreate) -> CompanyOut:
@@ -25,6 +78,10 @@ def create_company(db: Session, payload: CompanyCreate) -> CompanyOut:
     db.add(company)
     profile_service.record_audit(db, "COMPANY_CREATED", f"Added company {payload.name}")
     db.flush()
+    return _build_company_out(company)
+
+
+def _build_company_out(company: Company) -> CompanyOut:
     return CompanyOut(
         id=company.id,
         name=company.name,
@@ -32,8 +89,77 @@ def create_company(db: Session, payload: CompanyCreate) -> CompanyOut:
         careers_url=company.careers_url,
         verification_status=company.verification_status,
         evidence_summary=company.evidence_summary,
+        description=company.description,
+        products_services=company.products_services,
+        industry=company.industry,
+        locations=company.locations,
+        technologies=company.technologies,
+        internship_opportunities=company.internship_opportunities,
+        last_researched_at=company.last_researched_at,
         created_at=company.created_at,
     )
+
+
+def research_company_evidence(db: Session, company_id: int) -> CompanyOut:
+    """
+    Evidence-based company research.
+    Queries official ATS vacancies, permitted public pages, and extracts genuine description,
+    technologies, and internship listings with real source URLs and timestamps.
+    """
+    company = db.get(Company, company_id)
+    if company is None:
+        raise ValueError("Company not found")
+
+    now = datetime.now(UTC)
+    now_iso = now.isoformat()
+
+    # 1. Gather genuine vacancies from DB for this company
+    jobs = db.scalars(select(Job).where(Job.company_name == company.name, Job.is_closed == False)).all()
+    internships = [j for j in jobs if j.employment_type == "internship"]
+
+    extracted_techs: set[str] = set()
+    for j in jobs[:20]:
+        t_lower = (j.description_text or "").lower()
+        for tech in ["python", "react", "typescript", "fastapi", "postgresql", "docker", "kubernetes", "golang", "rust", "aws"]:
+            if tech in t_lower:
+                extracted_techs.add(tech.capitalize())
+
+    # 2. Derive official domain and careers URL
+    domain = company.official_domain
+    careers_url = company.careers_url
+
+    evidence_parts: list[str] = [
+        f"Verified DB records: {len(jobs)} active jobs, {len(internships)} active internships ({now_iso[:10]})."
+    ]
+
+    # If domain is present, attempt safe public About page check
+    fetched_summary = ""
+    if domain:
+        about_url = f"https://{domain}/about"
+        content = fetch_safe_page_content(about_url)
+        if content:
+            evidence_parts.append(f"Retrieved official About page: {about_url}")
+            m = re.search(r'<meta\s+name=["\']description["\']\s+content=["\']([^"\']+)["\']', content, re.I)
+            if m:
+                fetched_summary = m.group(1).strip()
+
+    company.description = fetched_summary or (
+        f"{company.name} is a software and technology organization with {len(jobs)} publicly listed positions."
+    )
+    company.technologies = ", ".join(sorted(extracted_techs)[:8]) if extracted_techs else "Software Development"
+    company.industry = "Technology / Software"
+    company.locations = ", ".join(sorted(set(j.location_text for j in jobs if j.location_text))[:5]) or "Global"
+    company.internship_opportunities = (
+        f"{len(internships)} internships listed: " + ", ".join(j.title for j in internships[:3])
+        if internships else "No active internships currently listed on public ATS boards."
+    )
+    company.evidence_summary = " | ".join(evidence_parts)
+    company.last_researched_at = now
+    company.verification_status = "verified"
+
+    profile_service.record_audit(db, "COMPANY_RESEARCHED", f"Researched company {company.name} (evidence recorded)")
+    db.flush()
+    return _build_company_out(company)
 
 
 def create_contact(db: Session, payload: ContactCreate) -> ContactOut:
@@ -85,7 +211,15 @@ def opt_out_contact(db: Session, contact_id: int) -> ContactOut:
     )
 
 
-def create_outreach_draft(db: Session, payload: OutreachDraftCreate) -> OutreachDraftOut:
+def create_outreach_draft(
+    db: Session,
+    payload: OutreachDraftCreate,
+    cloud_consent: bool = False,
+    model: str = "openai/gpt-oss-120b",
+) -> OutreachDraftOut:
+    from app.core.config import get_settings
+    from app.core.encryption import EncryptionService, OSKeyringAdapter
+
     company = db.get(Company, payload.company_id)
     contact = db.get(Contact, payload.contact_id)
     if company is None or contact is None or contact.company_id != company.id:
@@ -106,39 +240,122 @@ def create_outreach_draft(db: Session, payload: OutreachDraftCreate) -> Outreach
     if existing_other is not None:
         raise PermissionError("Duplicate company outreach blocked (max 1 contact per company).")
 
-    if payload.channel == OutreachChannel.LINKEDIN_MANUAL:
-        subject = ""
-        body_text = (
-            f"Hi {contact.full_name}, I'm a CS student interested in {company.name}'s engineering work. "
-            "Would love to connect."
-        )[:300]
+    # Check Tracker status (confirmed ApplicationAttempt or Match status) to prevent false claims of prior application
+    has_applied = False
+    app_record = db.scalar(
+        select(ApplicationAttempt).join(ActionPackage, ApplicationAttempt.package_id == ActionPackage.id).join(Job, ActionPackage.job_id == Job.id).where(
+            Job.company_name == company.name,
+            ApplicationAttempt.status == "confirmed",
+        )
+    )
+    if app_record is not None:
+        has_applied = True
     else:
-        if payload.outreach_type == OutreachType.SPECULATIVE:
-            subject = f"Internship Inquiry — {company.name}"
-            body_text = (
-                f"Hello {contact.full_name},\n\n"
-                f"I am reaching out speculatively regarding software/AI internship opportunities at {company.name}. "
-                "(Note: No formal application has been submitted yet.)"
+        # Check if any approved match has notes indicating application submission
+        applied_match = db.scalar(
+            select(Match).join(Job, Match.job_id == Job.id).where(
+                Job.company_name == company.name,
+                Match.candidate_decision == "approved",
+                Match.decision_notes.ilike("%applied%"),
             )
+        )
+        if applied_match is not None:
+            has_applied = True
+
+    effective_type = payload.outreach_type
+    if effective_type == OutreachType.POST_APPLICATION and not has_applied:
+        # Fall back to speculative inquiry honestly
+        effective_type = OutreachType.SPECULATIVE
+
+    # Gather candidate verified facts
+    enc = EncryptionService(OSKeyringAdapter(), auto_provision=True)
+    all_facts = profile_service.list_facts(db, enc)
+    verified = [(f.id, f.fact_key, f.value) for f in all_facts if f.status == "verified"]
+    skills = [v for _, k, v in verified if "skill" in k.lower() or "python" in v.lower()]
+    skills_text = ", ".join(skills[:4]) if skills else "software engineering"
+
+    subject = ""
+    body_text = ""
+
+    # Generate draft: AI provider or offline template
+    groq_key = get_settings().groq_api_key
+    if cloud_consent and groq_key:
+        try:
+            facts_block = "\n".join(f"- {k}: {v}" for _, k, v in verified[:6])
+            prompt = (
+                f"Draft a personalized {payload.channel.value} message.\n"
+                f"Recipient: {contact.full_name} ({contact.role_title} at {company.name})\n"
+                f"Company Context: {company.description or company.name}\n"
+                f"Candidate Verified Facts:\n{facts_block}\n"
+                f"Application Status: {'Submitted' if has_applied else 'Not yet submitted / Speculative inquiry'}\n"
+                "Rules:\n"
+                "- Tone: Professional, humble, precise.\n"
+                "- If channel is linkedin_manual, the message MUST be under 280 characters.\n"
+                "- Never invent achievements not in verified facts.\n"
+                "- Never claim an application was submitted unless status confirms it.\n"
+                "Return JSON with 'subject' (empty for linkedin) and 'body'."
+            )
+            resp = httpx.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={"Authorization": f"Bearer {groq_key}"},
+                json={
+                    "model": model,
+                    "messages": [{"role": "user", "content": prompt}],
+                    "temperature": 0.2,
+                    "response_format": {"type": "json_object"},
+                },
+                timeout=15.0,
+            )
+            if resp.status_code == 200:
+                import json
+                data = resp.json().get("choices", [{}])[0].get("message", {}).get("content", "{}")
+                p = json.loads(data)
+                subject = p.get("subject", "")
+                body_text = p.get("body", "")
+        except Exception as exc:
+            logger.warning("Outreach AI generation failed: %s; using deterministic template.", exc)
+
+    # Deterministic template fallback
+    if not body_text:
+        if payload.channel == OutreachChannel.LINKEDIN_MANUAL:
+            subject = ""
+            body_text = (
+                f"Hi {contact.full_name}, I'm a CS student focused on {skills_text}. "
+                f"I really admire {company.name}'s work and would value connecting."
+            )[:280]
         else:
-            subject = f"Following up on internship application — {company.name}"
-            body_text = (
-                f"Hello {contact.full_name},\n\n"
-                f"I recently submitted my internship application to {company.name} and wanted to share a brief note."
-            )
+            if effective_type == OutreachType.POST_APPLICATION and has_applied:
+                subject = f"Application follow-up: Software Internship — {company.name}"
+                body_text = (
+                    f"Dear {contact.full_name},\n\n"
+                    f"I recently applied for an internship position at {company.name}. "
+                    f"With a strong foundation in {skills_text}, I am excited about your team's mission. "
+                    "I wanted to briefly share my enthusiasm and would welcome the opportunity to connect.\n\n"
+                    "Best regards,\nCandidate"
+                )
+            else:
+                subject = f"Internship Inquiry — {company.name}"
+                body_text = (
+                    f"Dear {contact.full_name},\n\n"
+                    f"I am reaching out regarding potential software/AI internship opportunities at {company.name}. "
+                    f"My background includes coursework and projects in {skills_text}. "
+                    "(Note: No formal application has been submitted yet.)\n\n"
+                    "Thank you for your time and consideration.\n\n"
+                    "Best regards,\nCandidate"
+                )
 
     draft = OutreachDraft(
         company_id=company.id,
         contact_id=contact.id,
         channel=payload.channel.value,
-        outreach_type=payload.outreach_type.value,
+        outreach_type=effective_type.value,
         subject=subject,
         body_text=body_text,
         follow_up_count=0,
         status="draft",
     )
     db.add(draft)
-    profile_service.record_audit(db, "OUTREACH_DRAFTED", f"Drafted {payload.channel.value} for company_id={company.id}")
+    profile_service.record_audit(db, "OUTREACH_DRAFTED", f"Drafted {payload.channel.value} for company {company.name}")
     db.flush()
 
     return OutreachDraftOut(

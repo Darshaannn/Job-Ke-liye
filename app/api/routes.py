@@ -682,36 +682,10 @@ def research_company(
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> CompanyOut:
-    company = db.get(Company, company_id)
-    if company is None:
-        raise HTTPException(status_code=404, detail="Company not found")
-    
-    # Verified public domain research (no guessed contacts, no careers@domain fabrication)
-    domain = company.official_domain or f"{company.name.lower().replace(' ', '')}.com"
-    evidence_parts = [
-        f"Domain: https://{domain}",
-        f"Official Careers: {company.careers_url or f'https://{domain}/careers'}",
-        f"Publicly listed software technology company.",
-    ]
-    summary = " | ".join(evidence_parts)
-
-    company.official_domain = domain
-    company.careers_url = company.careers_url or f"https://{domain}/careers"
-    company.evidence_summary = summary
-    company.verification_status = "verified"
-    db.flush()
-
-    # Note: Fabricated hiring contacts are strictly forbidden. Contacts must only be added manually with verified evidence.
-
-    return CompanyOut(
-        id=company.id,
-        name=company.name,
-        official_domain=company.official_domain,
-        careers_url=company.careers_url,
-        verification_status=company.verification_status,
-        evidence_summary=company.evidence_summary,
-        created_at=company.created_at,
-    )
+    try:
+        return outreach_service.research_company_evidence(db, company_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="Company not found") from exc
 
 
 @api_router.get("/contacts", response_model=list[ContactOut])

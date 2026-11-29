@@ -29,6 +29,13 @@ class CompanyOut(BaseModel):
     careers_url: str | None
     verification_status: str
     evidence_summary: str
+    description: str | None = None
+    products_services: str | None = None
+    industry: str | None = None
+    locations: str | None = None
+    technologies: str | None = None
+    internship_opportunities: str | None = None
+    last_researched_at: datetime | None = None
     created_at: datetime
 
 
