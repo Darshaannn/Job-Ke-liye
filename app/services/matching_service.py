@@ -1,6 +1,7 @@
 import json
 import re
 from datetime import UTC, datetime
+from pydantic import BaseModel
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 from sqlalchemy import select
@@ -208,18 +209,43 @@ def evaluate_eligibility(
     return EligibilityStatus.ELIGIBLE, exclusions, unknowns
 
 
-def score_job_for_profile(
+class CandidateMatchContext(BaseModel):
+    owner_id: str
+    revision: int
+    min_stipend_inr: int | None
+    flag_unknown_stipend: bool
+    allowed_locations: list[str]
+    target_roles: list[str]
+    internship_duration: str | None
+    joining_availability: str | None
+    posting_freshness_days: int | None
+    candidate_skills: list[str]
+    candidate_text: str
+    fact_ids_and_skills: list[tuple[int, list[str]]]
+    has_experience: bool
+    has_education: bool
+
+
+def build_candidate_match_context(
     db: Session,
     enc: EncryptionService,
-    job: Job,
-) -> MatchOut:
-    """Evaluate eligibility, compute explainable fit score, and persist Match."""
+) -> CandidateMatchContext:
     profile = profile_service.get_or_seed_profile(db, enc)
     prefs = profile_service.read_preferences(db, enc)
     facts = profile_service.list_facts(db, enc)
 
-    status, exclusions, unknowns = evaluate_eligibility(
-        job=job,
+    candidate_chunks = [f"{f.category} {f.fact_key} {f.value}" for f in facts]
+    candidate_text = " ".join(candidate_chunks)
+    candidate_skills = sorted(extract_skills(candidate_text))
+
+    fact_ids_and_skills = [
+        (f.id, sorted(extract_skills(f"{f.fact_key} {f.value}")))
+        for f in facts
+    ]
+
+    return CandidateMatchContext(
+        owner_id=profile.owner_id,
+        revision=profile.revision,
         min_stipend_inr=prefs.min_stipend_amount,
         flag_unknown_stipend=prefs.flag_unknown_stipend,
         allowed_locations=[loc.value for loc in prefs.allowed_locations],
@@ -227,89 +253,127 @@ def score_job_for_profile(
         internship_duration=prefs.internship_duration,
         joining_availability=prefs.joining_availability,
         posting_freshness_days=prefs.posting_freshness_days,
+        candidate_skills=candidate_skills,
+        candidate_text=candidate_text,
+        fact_ids_and_skills=fact_ids_and_skills,
+        has_experience=any(f.category == "experience" for f in facts),
+        has_education=any(f.category == "education" for f in facts),
     )
 
-    candidate_chunks = [f"{f.category} {f.fact_key} {f.value}" for f in facts]
-    candidate_text = " ".join(candidate_chunks)
-    job_text = f"{job.title} {job.company_name} {job.description_text}"
 
-    candidate_skills = extract_skills(candidate_text)
-    job_skills = extract_skills(job_text)
-    matched_skills = sorted(candidate_skills & job_skills)
-    gaps = sorted(job_skills - candidate_skills)
-
-    matched_fact_ids = [
-        f.id
-        for f in facts
-        if any(s in extract_skills(f"{f.fact_key} {f.value}") for s in matched_skills)
-    ]
-
-    tfidf_sim = compute_tfidf_similarity(candidate_text, job_text)
-
-    # Dimension scoring
-    skill_ratio = (len(matched_skills) / len(job_skills)) if job_skills else 0.5
-    skills_score = round(DIMENSION_WEIGHTS["skills"] * (0.7 * skill_ratio + 0.3 * tfidf_sim), 2)
-    projects_score = round(DIMENSION_WEIGHTS["projects"] * tfidf_sim, 2)
-    experience_score = round(
-        DIMENSION_WEIGHTS["experience"] * (1.0 if any(f.category == "experience" for f in facts) else 0.3),
-        2,
-    )
-    education_score = round(
-        DIMENSION_WEIGHTS["education"] * (1.0 if any(f.category == "education" for f in facts) else 0.0),
-        2,
-    )
-    loc_stipend_score = (
-        DIMENSION_WEIGHTS["location_stipend"]
-        if status == EligibilityStatus.ELIGIBLE
-        else (5.0 if status == EligibilityStatus.REVIEW else 0.0)
-    )
-    freshness_score = DIMENSION_WEIGHTS["freshness"] if job.posted_at is not None else 2.5
-
-    total_score = round(
-        min(
-            100.0,
-            max(
-                0.0,
-                skills_score
-                + projects_score
-                + experience_score
-                + education_score
-                + loc_stipend_score
-                + freshness_score,
-            ),
-        ),
-        2,
+def score_job_with_context(
+    db: Session,
+    ctx: CandidateMatchContext,
+    job: Job,
+    flush: bool = True,
+) -> MatchOut:
+    """Fast-fail eligibility check before executing TF-IDF or skill extraction."""
+    status, exclusions, unknowns = evaluate_eligibility(
+        job=job,
+        min_stipend_inr=ctx.min_stipend_inr,
+        flag_unknown_stipend=ctx.flag_unknown_stipend,
+        allowed_locations=ctx.allowed_locations,
+        target_roles=ctx.target_roles,
+        internship_duration=ctx.internship_duration,
+        joining_availability=ctx.joining_availability,
+        posting_freshness_days=ctx.posting_freshness_days,
     )
 
     if status == EligibilityStatus.EXCLUDED:
+        # Fast-fail optimization: skip expensive TF-IDF and skill extraction for excluded jobs
         total_score = 0.0
+        explanation = MatchExplanation(
+            matched_fact_ids=[],
+            matched_skills=[],
+            gaps=[],
+            unknowns=unknowns,
+            exclusion_reasons=exclusions,
+            evidence_snippets=[job.description_text[:200]] if job.description_text else [],
+            dimension_scores={
+                "skills": 0.0,
+                "projects": 0.0,
+                "experience": 0.0,
+                "education": 0.0,
+                "location_stipend": 0.0,
+                "freshness": 0.0,
+            },
+            tfidf_similarity=0.0,
+        )
+    else:
+        job_text = f"{job.title} {job.company_name} {job.description_text}"
+        cand_skills_set = set(ctx.candidate_skills)
+        job_skills = extract_skills(job_text)
+        matched_skills = sorted(cand_skills_set & job_skills)
+        gaps = sorted(job_skills - cand_skills_set)
 
-    explanation = MatchExplanation(
-        matched_fact_ids=matched_fact_ids,
-        matched_skills=matched_skills,
-        gaps=gaps,
-        unknowns=unknowns,
-        exclusion_reasons=exclusions,
-        evidence_snippets=[job.description_text[:200]] if job.description_text else [],
-        dimension_scores={
-            "skills": skills_score,
-            "projects": projects_score,
-            "experience": experience_score,
-            "education": education_score,
-            "location_stipend": loc_stipend_score,
-            "freshness": freshness_score,
-        },
-        tfidf_similarity=round(tfidf_sim, 4),
-    )
+        matched_fact_ids = [
+            fid
+            for fid, fskills in ctx.fact_ids_and_skills
+            if any(s in fskills for s in matched_skills)
+        ]
+
+        tfidf_sim = compute_tfidf_similarity(ctx.candidate_text, job_text)
+
+        skill_ratio = (len(matched_skills) / len(job_skills)) if job_skills else 0.5
+        skills_score = round(DIMENSION_WEIGHTS["skills"] * (0.7 * skill_ratio + 0.3 * tfidf_sim), 2)
+        projects_score = round(DIMENSION_WEIGHTS["projects"] * tfidf_sim, 2)
+        experience_score = round(
+            DIMENSION_WEIGHTS["experience"] * (1.0 if ctx.has_experience else 0.3),
+            2,
+        )
+        education_score = round(
+            DIMENSION_WEIGHTS["education"] * (1.0 if ctx.has_education else 0.0),
+            2,
+        )
+        loc_stipend_score = (
+            DIMENSION_WEIGHTS["location_stipend"]
+            if status == EligibilityStatus.ELIGIBLE
+            else (5.0 if status == EligibilityStatus.REVIEW else 0.0)
+        )
+        freshness_score = DIMENSION_WEIGHTS["freshness"] if job.posted_at is not None else 2.5
+
+        total_score = round(
+            min(
+                100.0,
+                max(
+                    0.0,
+                    skills_score
+                    + projects_score
+                    + experience_score
+                    + education_score
+                    + loc_stipend_score
+                    + freshness_score,
+                ),
+            ),
+            2,
+        )
+
+        explanation = MatchExplanation(
+            matched_fact_ids=matched_fact_ids,
+            matched_skills=matched_skills,
+            gaps=gaps,
+            unknowns=unknowns,
+            exclusion_reasons=exclusions,
+            evidence_snippets=[job.description_text[:200]] if job.description_text else [],
+            dimension_scores={
+                "skills": skills_score,
+                "projects": projects_score,
+                "experience": experience_score,
+                "education": education_score,
+                "location_stipend": loc_stipend_score,
+                "freshness": freshness_score,
+            },
+            tfidf_similarity=round(tfidf_sim, 4),
+        )
 
     match_row = db.scalar(
-        select(Match).where(Match.owner_id == profile.owner_id, Match.job_id == job.id)
+        select(Match).where(Match.owner_id == ctx.owner_id, Match.job_id == job.id)
     )
     if match_row is None:
         match_row = Match(
-            owner_id=profile.owner_id,
+            owner_id=ctx.owner_id,
             job_id=job.id,
-            profile_revision=profile.revision,
+            profile_revision=ctx.revision,
             eligibility_status=status.value,
             fit_score=total_score,
             ranker_version=RANKER_VERSION,
@@ -317,20 +381,21 @@ def score_job_for_profile(
         )
         db.add(match_row)
     else:
-        match_row.profile_revision = profile.revision
+        match_row.profile_revision = ctx.revision
         match_row.eligibility_status = status.value
         match_row.fit_score = total_score
         match_row.ranker_version = RANKER_VERSION
         match_row.explanation_json = explanation.model_dump_json()
 
-    db.flush()
+    if flush:
+        db.flush()
 
     occ = db.scalar(
         select(JobOccurrence.apply_url).where(JobOccurrence.job_id == job.id).limit(1)
     )
 
     return MatchOut(
-        id=match_row.id,
+        id=match_row.id if match_row.id else 0,
         job_id=job.id,
         company_name=job.company_name,
         job_title=job.title,
@@ -349,5 +414,15 @@ def score_job_for_profile(
         stipend_period=job.stipend_period,
         apply_url=occ or "",
         posted_at=job.posted_at,
-        updated_at=match_row.updated_at,
+        updated_at=match_row.updated_at or datetime.now(UTC),
     )
+
+
+def score_job_for_profile(
+    db: Session,
+    enc: EncryptionService,
+    job: Job,
+) -> MatchOut:
+    """Evaluate eligibility, compute explainable fit score, and persist Match."""
+    ctx = build_candidate_match_context(db, enc)
+    return score_job_with_context(db, ctx, job, flush=True)

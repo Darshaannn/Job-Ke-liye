@@ -213,12 +213,65 @@ export function fetchDashboardSummary(): Promise<DashboardSummary> {
   return apiFetch<DashboardSummary>("/api/v1/dashboard/summary");
 }
 
-export function fetchMatches(eligibility?: string, decision?: string): Promise<MatchItem[]> {
+export interface PaginatedMatchesResponse {
+  items: MatchItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+  counts: {
+    eligible: number;
+    review: number;
+    excluded: number;
+    total: number;
+  };
+}
+
+export function fetchMatches(options?: {
+  eligibility?: string;
+  decision?: string;
+  company?: string;
+  search?: string;
+  sort_by?: string;
+  sort_dir?: string;
+  page?: number;
+  page_size?: number;
+} | string, maybeDecision?: string): Promise<PaginatedMatchesResponse> {
   const params = new URLSearchParams();
-  if (eligibility) params.append("eligibility", eligibility);
-  if (decision) params.append("decision", decision);
+  if (typeof options === "string") {
+    if (options) params.append("eligibility", options);
+    if (maybeDecision) params.append("decision", maybeDecision);
+  } else if (options) {
+    if (options.eligibility) params.append("eligibility", options.eligibility);
+    if (options.decision) params.append("decision", options.decision);
+    if (options.company) params.append("company", options.company);
+    if (options.search) params.append("search", options.search);
+    if (options.sort_by) params.append("sort_by", options.sort_by);
+    if (options.sort_dir) params.append("sort_dir", options.sort_dir);
+    if (options.page) params.append("page", String(options.page));
+    if (options.page_size) params.append("page_size", String(options.page_size));
+  }
+
   const qs = params.toString() ? `?${params.toString()}` : "";
-  return apiFetch<MatchItem[]>(`/api/v1/matches${qs}`);
+  return apiFetch<PaginatedMatchesResponse>(`/api/v1/matches${qs}`);
+}
+
+export function fetchJobDetails(jobId: number): Promise<{
+  id: number;
+  company_name: string;
+  title: string;
+  employment_type: string;
+  location_text: string;
+  remote_scope: string;
+  stipend_min: number | null;
+  stipend_max: number | null;
+  stipend_currency: string | null;
+  stipend_period: string;
+  description_text: string;
+  apply_url: string;
+  posted_at: string | null;
+}> {
+  return apiFetch(`/api/v1/jobs/${jobId}/details`);
 }
 
 export function fetchProfile(): Promise<ProfileData> {
@@ -349,17 +402,32 @@ export function decideMatch(
 }
 
 export function scanAllSources(): Promise<{
-  scanned: number;
-  total_retrieved: number;
-  total_internships: number;
-  total_eligible: number;
-  total_review: number;
-  total_excluded: number;
-  total_new: number;
-  total_duplicates: number;
-  results?: unknown[];
+  status: string;
+  task_id: number;
+  message: string;
 }> {
   return apiFetch("/api/v1/discovery/scan-all", { method: "POST" });
+}
+
+export interface TaskStatusResponse {
+  task_id: number;
+  task_type: string;
+  status: string;
+  progress: Record<string, any>;
+  result?: any;
+  error?: string | null;
+  created_at: string | null;
+}
+
+export function fetchDiscoveryTaskStatus(taskId: number): Promise<TaskStatusResponse> {
+  return apiFetch<TaskStatusResponse>(`/api/v1/discovery/tasks/${taskId}`);
+}
+
+export function cancelDiscoveryTask(taskId: number): Promise<{
+  task_id: number;
+  status: string;
+}> {
+  return apiFetch(`/api/v1/discovery/tasks/${taskId}/cancel`, { method: "POST" });
 }
 
 export function fetchPreferences(): Promise<PreferencesData> {

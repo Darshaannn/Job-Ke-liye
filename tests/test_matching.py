@@ -176,7 +176,9 @@ def test_eligibility_gates_and_api_flow(client: TestClient, db_session: Session)
     # Filtered list
     eligible_list = client.get("/api/v1/matches?eligibility=eligible", headers=headers)
     assert eligible_list.status_code == 200
-    assert len(eligible_list.json()) == 1
+    res_data = eligible_list.json()
+    items = res_data.get("items", res_data) if isinstance(res_data, dict) else res_data
+    assert len(items) == 1
 
 
 def test_synthetic_20_corpus_ranking(db_session: Session, fake_enc: EncryptionService):

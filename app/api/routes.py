@@ -30,7 +30,7 @@ from app.schemas.foundation import (
     ProfileOut,
     ProfileUpdate,
 )
-from app.schemas.matching import EligibilityStatus, MatchExplanation, MatchOut
+from app.schemas.matching import EligibilityStatus, MatchExplanation, MatchOut, PaginatedMatchesOut
 from app.schemas.outreach import (
     CompanyCreate,
     CompanyOut,
@@ -137,12 +137,22 @@ def put_preferences(
     db: Session = Depends(get_db),
     enc: EncryptionService = Depends(get_encryption_service),
 ) -> PreferenceOut:
+    """Save preferences immediately and enqueue non-blocking background rescore task."""
+    from app.models.discovery import Task
+
     out = profile_service.update_preferences(db, enc, payload)
-    # Recalculate matches for existing jobs with new preferences
-    jobs = db.scalars(select(Job)).all()
-    for job in jobs:
-        matching_service.score_job_for_profile(db, enc, job)
-    db.flush()
+
+    # Check if a rescore task is already queued; if not, enqueue one
+    active_rescore = db.scalar(
+        select(Task).where(
+            Task.task_type == "rescore_matches",
+            Task.status.in_(["pending", "running"]),
+        )
+    )
+    if active_rescore is None:
+        discovery_service.enqueue_task(db, task_type="rescore_matches", payload_json="{}")
+
+    db.commit()
     return out
 
 
@@ -267,14 +277,22 @@ def get_job_match(
     )
 
 
-@api_router.get("/matches", response_model=list[MatchOut])
+@api_router.get("/matches", response_model=PaginatedMatchesOut)
 def list_matches(
     eligibility: EligibilityStatus | None = Query(default=None),
     decision: str | None = Query(default=None),
+    company: str | None = Query(default=None),
+    search: str | None = Query(default=None),
+    sort_by: str = Query(default="fit_score"),  # fit_score, posted_at, updated_at
+    sort_dir: str = Query(default="desc"),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=25, ge=1, le=100),
     include_test: bool = Query(default=False),
     _session: str = Depends(require_session),
     db: Session = Depends(get_db),
-) -> list[MatchOut]:
+) -> PaginatedMatchesOut:
+    from app.schemas.matching import PaginatedMatchesOut
+
     test_job_subquery = select(JobOccurrence.job_id).where(
         (JobOccurrence.external_job_id.in_(["e2e-intern-9001", "e2e-synthetic-9001"]))
         | (JobOccurrence.source_id.in_(select(Source.id).where(Source.name == "test_synthetic")))
@@ -286,28 +304,72 @@ def list_matches(
     if not include_test:
         base_filter.append(Match.job_id.not_in(test_job_subquery))
 
+    # Fast SQL filter counts for Job Inbox tabs
+    counts_query = (
+        select(Match.eligibility_status, func.count(Match.id))
+        .where(*base_filter)
+        .group_by(Match.eligibility_status)
+    )
+    counts_raw = {r[0]: r[1] for r in db.execute(counts_query).all()}
+    counts = {
+        "eligible": counts_raw.get("eligible", 0),
+        "review": counts_raw.get("review", 0),
+        "excluded": counts_raw.get("excluded", 0),
+        "total": sum(counts_raw.values()),
+    }
+
+    # Query construction
+    query_filters = list(base_filter)
+    if eligibility is not None:
+        query_filters.append(Match.eligibility_status == eligibility.value)
+    if decision is not None:
+        if decision == "none":
+            query_filters.append(Match.candidate_decision.is_(None))
+        else:
+            query_filters.append(Match.candidate_decision == decision)
+    if company:
+        query_filters.append(Job.company_name.ilike(f"%{company.strip()}%"))
+    if search:
+        search_term = f"%{search.strip()}%"
+        query_filters.append(
+            (Job.title.ilike(search_term)) | (Job.company_name.ilike(search_term)) | (Job.location_text.ilike(search_term))
+        )
+
+    # Count matching items
+    count_stmt = (
+        select(func.count(Match.id))
+        .join(Job, Match.job_id == Job.id)
+        .where(*query_filters)
+    )
+    total_matching = db.scalar(count_stmt) or 0
+    total_pages = max(1, (total_matching + page_size - 1) // page_size)
+
+    # Main paginated query
     stmt = (
         select(Match, Job, JobOccurrence.apply_url)
         .join(Job, Match.job_id == Job.id)
         .outerjoin(JobOccurrence, JobOccurrence.job_id == Job.id)
-        .where(*base_filter)
+        .where(*query_filters)
     )
-    if eligibility is not None:
-        stmt = stmt.where(Match.eligibility_status == eligibility.value)
-    if decision is not None:
-        if decision == "none":
-            stmt = stmt.where(Match.candidate_decision.is_(None))
-        else:
-            stmt = stmt.where(Match.candidate_decision == decision)
 
-    stmt = stmt.order_by(Match.fit_score.desc())
-    results: list[MatchOut] = []
+    # Sorting
+    if sort_by == "posted_at":
+        order_col = Job.posted_at.desc() if sort_dir == "desc" else Job.posted_at.asc()
+    elif sort_by == "updated_at":
+        order_col = Match.updated_at.desc() if sort_dir == "desc" else Match.updated_at.asc()
+    else:
+        order_col = Match.fit_score.desc() if sort_dir == "desc" else Match.fit_score.asc()
+
+    stmt = stmt.order_by(order_col, Match.id.desc())
+    stmt = stmt.offset((page - 1) * page_size).limit(page_size)
+
+    items: list[MatchOut] = []
     seen_ids = set()
     for row, job, apply_url in db.execute(stmt).all():
         if row.id in seen_ids:
             continue
         seen_ids.add(row.id)
-        results.append(
+        items.append(
             MatchOut(
                 id=row.id,
                 job_id=row.job_id,
@@ -331,7 +393,43 @@ def list_matches(
                 updated_at=row.updated_at,
             )
         )
-    return results
+
+    return PaginatedMatchesOut(
+        items=items,
+        total=total_matching,
+        page=page,
+        page_size=page_size,
+        total_pages=total_pages,
+        counts=counts,
+    )
+
+
+@api_router.get("/jobs/{job_id}/details")
+def get_job_details(
+    job_id: int,
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    """Retrieve full description and metadata on demand when candidate opens details."""
+    job = db.get(Job, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    occ = db.scalar(select(JobOccurrence.apply_url).where(JobOccurrence.job_id == job.id).limit(1))
+    return {
+        "id": job.id,
+        "company_name": job.company_name,
+        "title": job.title,
+        "employment_type": job.employment_type,
+        "location_text": job.location_text,
+        "remote_scope": job.remote_scope,
+        "stipend_min": job.stipend_min,
+        "stipend_max": job.stipend_max,
+        "stipend_currency": job.stipend_currency,
+        "stipend_period": job.stipend_period,
+        "description_text": job.description_text,
+        "apply_url": occ or "",
+        "posted_at": job.posted_at.isoformat() if job.posted_at else None,
+    }
 
 
 @api_router.get("/dashboard/summary")
@@ -1177,83 +1275,89 @@ def delete_source(
     return {"deleted": True}
 
 
-@api_router.post("/discovery/scan-all")
+@api_router.post("/discovery/scan-all", status_code=status.HTTP_202_ACCEPTED)
 def scan_all_enabled_sources(
     _session: str = Depends(require_session),
     db: Session = Depends(get_db),
-    enc: EncryptionService = Depends(get_encryption_service),
 ) -> dict[str, object]:
-    from datetime import UTC, datetime
-    from app.models.discovery import Source
-    from app.models.outreach import Company
+    """Enqueue non-blocking discovery scan task and return HTTP 202."""
+    from app.models.discovery import Task
 
     controls = profile_service.get_controls(db)
     if not controls.discovery_enabled:
-        # Enable discovery if user triggers scan-all
-        controls = profile_service.set_control(db, "discovery_enabled", True)
+        profile_service.set_control(db, "discovery_enabled", True)
 
-    sources = db.scalars(select(Source).where(Source.enabled.is_(True))).all()
-    results = []
-    total_retrieved = 0
-    total_internships = 0
-    total_eligible = 0
-    total_review = 0
-    total_excluded = 0
-    total_new = 0
-    total_duplicates = 0
+    existing = db.scalar(
+        select(Task).where(
+            Task.task_type == "discovery_scan",
+            Task.status.in_(["pending", "running"]),
+        )
+    )
+    if existing is not None:
+        return {
+            "status": "already_running",
+            "task_id": existing.id,
+            "message": "Discovery scan is already in progress.",
+        }
 
-    for src in sources:
-        if not src.board_identifier:
-            continue
-        provider = src.name.split(":")[0]
-        if provider not in {"greenhouse", "lever", "ashby"}:
-            continue
-        try:
-            res = run_discovery_scan(
-                {"source": provider, "board_token": src.board_identifier},
-                _session,
-                db,
-                enc,
-            )
-            src.last_success_at = datetime.now(UTC)
-            results.append({"source": src.name, "company": src.company_name, "status": "ok", **res})
+    task = discovery_service.enqueue_task(db, task_type="discovery_scan", payload_json="{}")
+    db.commit()
 
-            total_retrieved += res.get("total_retrieved", 0)
-            total_internships += res.get("internships_identified", 0)
-            total_eligible += res.get("eligible", 0)
-            total_review += res.get("review", 0)
-            total_excluded += res.get("excluded", 0)
-            total_new += res.get("imported", 0)
-            total_duplicates += res.get("duplicates_skipped", 0)
-
-            # Automatically ensure company record exists for researched companies
-            comp_name = src.company_name or src.board_identifier.capitalize()
-            comp_row = db.scalar(select(Company).where(Company.name == comp_name))
-            if comp_row is None:
-                db.add(
-                    Company(
-                        name=comp_name,
-                        official_domain=f"{src.board_identifier.lower()}.com",
-                        careers_url=src.careers_url or f"https://{src.board_identifier.lower()}.com/careers",
-                        verification_status="verified",
-                        evidence_summary=f"Automated ATS source: {src.name} (board: {src.board_identifier})",
-                    )
-                )
-        except Exception as exc:
-            results.append({"source": src.name, "company": src.company_name, "status": "error", "detail": str(exc)[:120]})
-
-    db.flush()
     return {
-        "scanned": len(results),
-        "total_retrieved": total_retrieved,
-        "total_internships": total_internships,
-        "total_eligible": total_eligible,
-        "total_review": total_review,
-        "total_excluded": total_excluded,
-        "total_new": total_new,
-        "total_duplicates": total_duplicates,
-        "results": results,
+        "status": "accepted",
+        "task_id": task.id,
+        "message": "Discovery scan queued as background task.",
     }
+
+
+@api_router.get("/discovery/tasks/{task_id}")
+def get_discovery_task_status(
+    task_id: int,
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    """Check live progress and status of a discovery scan task."""
+    from app.models.discovery import Task
+
+    task = db.get(Task, task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="Task not found")
+
+    import json
+    progress = {}
+    try:
+        progress = json.loads(task.payload_json or "{}")
+    except Exception:
+        pass
+
+    return {
+        "task_id": task.id,
+        "task_type": task.task_type,
+        "status": task.status,
+        "progress": progress,
+        "created_at": task.created_at.isoformat() if task.created_at else None,
+    }
+
+
+@api_router.post("/discovery/tasks/{task_id}/cancel")
+def cancel_discovery_task(
+    task_id: int,
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    """Request cancellation of an in-flight discovery task."""
+    from app.models.discovery import Task
+
+    task = db.get(Task, task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="Task not found")
+
+    if task.status in {"pending", "running"}:
+        task.status = "cancelling"
+        profile_service.set_control(db, "discovery_enabled", False)
+        db.commit()
+
+    return {"task_id": task.id, "status": task.status}
 
 
 @api_router.post("/matches/{match_id}/decision")

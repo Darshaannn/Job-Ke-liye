@@ -42,3 +42,12 @@ class MatchOut(BaseModel):
     apply_url: str = ""
     posted_at: datetime | None = None
     updated_at: datetime
+
+
+class PaginatedMatchesOut(BaseModel):
+    items: list[MatchOut]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+    counts: dict[str, int]

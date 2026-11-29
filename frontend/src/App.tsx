@@ -43,6 +43,7 @@ import {
   SourceItem,
   TrackerItemData,
   approvePackage,
+  cancelDiscoveryTask,
   createCompany,
   createContact,
   createFact,
@@ -57,7 +58,9 @@ import {
   fetchCompanies,
   fetchContacts,
   fetchDashboardSummary,
+  fetchDiscoveryTaskStatus,
   fetchFacts,
+  fetchJobDetails,
   fetchMatches,
   fetchOnboardingStatus,
   fetchOutreachDrafts,
@@ -117,6 +120,15 @@ export default function App() {
   const [tab, setTab] = useState<NavTab>("overview");
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
   const [matches, setMatches] = useState<MatchItem[]>([]);
+  const [inboxTotal, setInboxTotal] = useState<number>(0);
+  const [inboxPage, setInboxPage] = useState<number>(1);
+  const [inboxTotalPages, setInboxTotalPages] = useState<number>(1);
+  const [inboxCounts, setInboxCounts] = useState<{ eligible: number; review: number; excluded: number; total: number }>({ eligible: 0, review: 0, excluded: 0, total: 0 });
+  const [inboxSearch, setInboxSearch] = useState<string>("");
+  const [inboxLoading, setInboxLoading] = useState<boolean>(false);
+  const [activeTaskId, setActiveTaskId] = useState<number | null>(null);
+  const [selectedJobDetails, setSelectedJobDetails] = useState<any>(null);
+  const [detailsLoading, setDetailsLoading] = useState<boolean>(false);
   const [profile, setProfile] = useState<ProfileData | null>(null);
   const [prefs, setPrefs] = useState<PreferencesData | null>(null);
   const [sources, setSources] = useState<SourceItem[]>([]);
@@ -187,15 +199,45 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
 
+  async function loadInbox(page = 1, filter = inboxFilter, search = inboxSearch) {
+    setInboxLoading(true);
+    try {
+      let eligibility: string | undefined = undefined;
+      let decision: string | undefined = undefined;
+      if (filter === "recommended") eligibility = "eligible";
+      else if (filter === "review") eligibility = "review";
+      else if (filter === "excluded") eligibility = "excluded";
+      else if (filter === "approved") decision = "approved";
+      else if (filter === "rejected") decision = "rejected";
+
+      const res = await fetchMatches({
+        eligibility,
+        decision,
+        search: search || undefined,
+        page,
+        page_size: 25,
+      });
+      setMatches(res.items);
+      setInboxTotal(res.total);
+      setInboxPage(res.page);
+      setInboxTotalPages(res.total_pages);
+      setInboxCounts(res.counts);
+    } catch (err) {
+      console.error("Failed to load inbox page", err);
+    } finally {
+      setInboxLoading(false);
+    }
+  }
+
   async function loadAll() {
     setLoading(true);
     setError(null);
     try {
       const ob = await fetchOnboardingStatus();
       setOnboardingDone(ob.completed);
-      const [s, m, p, f, a, pr, src, ai, pkgs, comps, drafts, trk] = await Promise.all([
+      const [s, mRes, p, f, a, pr, src, ai, pkgs, comps, drafts, trk] = await Promise.all([
         fetchDashboardSummary(),
-        fetchMatches(),
+        fetchMatches({ page: 1, page_size: 25 }),
         fetchProfile(),
         fetchFacts(),
         fetchAnalytics(),
@@ -208,7 +250,11 @@ export default function App() {
         fetchTrackerItems(),
       ]);
       setSummary(s);
-      setMatches(m);
+      setMatches(mRes.items);
+      setInboxTotal(mRes.total);
+      setInboxPage(mRes.page);
+      setInboxTotalPages(mRes.total_pages);
+      setInboxCounts(mRes.counts);
       setProfile(p);
       setFacts(f);
       setProfName(p.display_name);
@@ -277,21 +323,57 @@ export default function App() {
     }
   }
 
+  // Background task polling for discovery scan
+  useEffect(() => {
+    if (!activeTaskId) return;
+    let timer = setInterval(async () => {
+      try {
+        const t = await fetchDiscoveryTaskStatus(activeTaskId);
+        if (t.status === "completed" || t.status === "failed" || t.status === "cancelled") {
+          setActiveTaskId(null);
+          setScanning(false);
+          if (t.status === "completed" && t.result) {
+            setScanStats(t.result);
+            setScanMessage(`Discovery scan completed! ${t.result.total_retrieved || 0} retrieved, ${t.result.imported || 0} new, ${t.result.matched || 0} matched.`);
+          } else if (t.status === "cancelled") {
+            setScanMessage("Discovery scan cancelled.");
+          } else {
+            setScanMessage(`Discovery scan failed: ${t.error || "Unknown error"}`);
+          }
+          // Refresh inbox and summary without blocking
+          loadInbox(1);
+          fetchDashboardSummary().then(setSummary).catch(() => {});
+        } else if (t.progress) {
+          setScanMessage(`Scanning sources: ${t.progress.current_source || "in progress"} (${t.progress.sources_completed || 0}/${t.progress.sources_total || 27})`);
+        }
+      } catch (e) {
+        console.error("Task status poll error", e);
+      }
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [activeTaskId]);
+
+  async function handleCancelDiscovery() {
+    if (!activeTaskId) return;
+    try {
+      await cancelDiscoveryTask(activeTaskId);
+      setScanMessage("Cancelling discovery task...");
+    } catch (e) {
+      alert("Failed to cancel: " + (e instanceof Error ? e.message : String(e)));
+    }
+  }
+
   // Handler: Start Automatic Discovery (Multi-Company)
   async function handleStartAutomaticDiscovery() {
     setScanning(true);
-    setScanMessage("Scanning all enabled company boards via verified Greenhouse, Lever, and Ashby APIs...");
+    setScanMessage("Queueing multi-company ATS discovery background task...");
     setScanStats(null);
     try {
       const res = await scanAllSources();
-      setScanStats(res);
-      setScanMessage(
-        `Scanned ${res.scanned} companies: ${res.total_retrieved} vacancies retrieved, ${res.total_internships} internships identified, ${res.total_eligible} eligible matches, ${res.total_review} needs review, ${res.total_excluded} excluded.`
-      );
-      await loadAll();
+      setActiveTaskId(res.task_id);
+      setScanMessage("Discovery scan queued (Task #" + res.task_id + "). Scanning in background...");
     } catch (err) {
-      setScanMessage("Discovery scan failed: " + (err instanceof Error ? err.message : String(err)));
-    } finally {
+      setScanMessage("Discovery scan failed to start: " + (err instanceof Error ? err.message : String(err)));
       setScanning(false);
     }
   }
@@ -772,12 +854,7 @@ export default function App() {
                     </button>
                     {scanning && (
                       <button
-                        onClick={async () => {
-                          await toggleControl("discovery", false);
-                          setScanning(false);
-                          setScanMessage("Discovery scan stopped by user.");
-                          await loadAll();
-                        }}
+                        onClick={handleCancelDiscovery}
                         style={{
                           display: "flex",
                           alignItems: "center",
@@ -793,7 +870,7 @@ export default function App() {
                         }}
                       >
                         <Square size={16} />
-                        <span>Stop Discovery</span>
+                        <span>Cancel Scan</span>
                       </button>
                     )}
                   </div>
@@ -1003,19 +1080,85 @@ export default function App() {
           {/* TAB 3: JOB INBOX */}
           {tab === "inbox" && (
             <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+              {/* Search & Refresh Controls */}
+              <div style={{ display: "flex", gap: 12, alignItems: "center", justifyContent: "space-between", flexWrap: "wrap" }}>
+                <div style={{ display: "flex", gap: 8, alignItems: "center", flex: 1, minWidth: 280 }}>
+                  <input
+                    type="text"
+                    placeholder="Search by job title, company, or skills..."
+                    value={inboxSearch}
+                    onChange={(e) => setInboxSearch(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        loadInbox(1, inboxFilter, inboxSearch);
+                      }
+                    }}
+                    style={{
+                      flex: 1,
+                      padding: "8px 12px",
+                      borderRadius: 6,
+                      backgroundColor: C.surface,
+                      border: `1px solid ${C.border}`,
+                      color: "#fff",
+                      fontSize: 13,
+                    }}
+                  />
+                  <button
+                    onClick={() => loadInbox(1, inboxFilter, inboxSearch)}
+                    style={{
+                      padding: "8px 14px",
+                      borderRadius: 6,
+                      backgroundColor: C.indigo,
+                      color: "#fff",
+                      border: "none",
+                      fontSize: 13,
+                      fontWeight: 600,
+                      cursor: "pointer",
+                    }}
+                  >
+                    Search
+                  </button>
+                  {inboxSearch && (
+                    <button
+                      onClick={() => {
+                        setInboxSearch("");
+                        loadInbox(1, inboxFilter, "");
+                      }}
+                      style={{
+                        padding: "8px 10px",
+                        borderRadius: 6,
+                        backgroundColor: "#27272a",
+                        color: C.muted,
+                        border: "none",
+                        fontSize: 13,
+                        cursor: "pointer",
+                      }}
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+                <div style={{ fontSize: 13, color: C.muted }}>
+                  Total results: <strong style={{ color: "#fff" }}>{inboxTotal}</strong>
+                </div>
+              </div>
+
               {/* Filter Tabs */}
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap", borderBottom: `1px solid ${C.border}`, paddingBottom: 12 }}>
                 {[
-                  { id: "all_vacancies", label: "All Vacancies", count: matches.length },
-                  { id: "recommended", label: "Recommended Matches", count: matches.filter((m) => m.eligibility_status === "eligible").length },
-                  { id: "review", label: "Needs Review", count: matches.filter((m) => m.eligibility_status === "review").length },
-                  { id: "approved", label: "Approved for Prep", count: matches.filter((m) => m.candidate_decision === "approved").length },
-                  { id: "rejected", label: "Rejected", count: matches.filter((m) => m.candidate_decision === "rejected").length },
-                  { id: "excluded", label: "Excluded Roles", count: matches.filter((m) => m.eligibility_status === "excluded").length },
+                  { id: "all_vacancies", label: "All Vacancies", count: inboxCounts.total },
+                  { id: "recommended", label: "Recommended Matches", count: inboxCounts.eligible },
+                  { id: "review", label: "Needs Review", count: inboxCounts.review },
+                  { id: "approved", label: "Approved for Prep", count: approvedMatches.length },
+                  { id: "rejected", label: "Rejected", count: 0 },
+                  { id: "excluded", label: "Excluded Roles", count: inboxCounts.excluded },
                 ].map((f) => (
                   <button
                     key={f.id}
-                    onClick={() => setInboxFilter(f.id)}
+                    onClick={() => {
+                      setInboxFilter(f.id);
+                      loadInbox(1, f.id, inboxSearch);
+                    }}
                     style={{
                       padding: "8px 14px",
                       borderRadius: 6,
@@ -1036,8 +1179,70 @@ export default function App() {
                 ))}
               </div>
 
+              {/* Loading indicator */}
+              {inboxLoading && (
+                <div style={{ textAlign: "center", padding: 20, color: C.muted }}>
+                  Loading vacancies...
+                </div>
+              )}
+
+              {/* Modal: Job Details on demand */}
+              {selectedJobDetails && (
+                <div style={{
+                  position: "fixed",
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  backgroundColor: "rgba(0,0,0,0.75)",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  zIndex: 9999,
+                  padding: 24,
+                }}>
+                  <div style={{
+                    backgroundColor: C.surface,
+                    border: `1px solid ${C.border}`,
+                    borderRadius: 10,
+                    maxWidth: 720,
+                    width: "100%",
+                    maxHeight: "85vh",
+                    display: "flex",
+                    flexDirection: "column",
+                    boxShadow: "0 20px 40px rgba(0,0,0,0.5)",
+                  }}>
+                    <div style={{ padding: 18, borderBottom: `1px solid ${C.border}`, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                      <div>
+                        <h3 style={{ margin: 0, fontSize: 18, fontWeight: 700 }}>{selectedJobDetails.title}</h3>
+                        <div style={{ fontSize: 13, color: C.muted, marginTop: 4 }}>
+                          {selectedJobDetails.company_name} &bull; {selectedJobDetails.location_text || "Location unspecified"}
+                        </div>
+                      </div>
+                      <button
+                        onClick={() => setSelectedJobDetails(null)}
+                        style={{ background: "none", border: "none", color: C.muted, cursor: "pointer", fontSize: 18, fontWeight: 700 }}
+                      >
+                        ✕
+                      </button>
+                    </div>
+                    <div style={{ padding: 20, overflowY: "auto", flex: 1, fontSize: 14, lineHeight: 1.6, color: "#d1d5db", whiteSpace: "pre-wrap" }}>
+                      {selectedJobDetails.description_text || "No description text provided."}
+                    </div>
+                    <div style={{ padding: 14, borderTop: `1px solid ${C.border}`, display: "flex", justifyContent: "flex-end" }}>
+                      <button
+                        onClick={() => setSelectedJobDetails(null)}
+                        style={{ padding: "8px 16px", backgroundColor: "#27272a", color: "#fff", border: "none", borderRadius: 6, cursor: "pointer", fontWeight: 600 }}
+                      >
+                        Close
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {/* Vacancies List */}
-              {filteredMatches.length === 0 ? (
+              {!inboxLoading && matches.length === 0 ? (
                 <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 32, textAlign: "center" }}>
                   <Inbox size={40} color={C.muted} style={{ margin: "0 auto 12px auto" }} />
                   <h3 style={{ fontSize: 16, fontWeight: 600, margin: "0 0 6px 0" }}>No internships found under this filter</h3>
@@ -1056,7 +1261,7 @@ export default function App() {
                 </div>
               ) : (
                 <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-                  {filteredMatches.map((m) => (
+                  {matches.map((m) => (
                     <div
                       key={m.id}
                       style={{
@@ -1117,6 +1322,31 @@ export default function App() {
                             </div>
                           </div>
                           <div style={{ display: "flex", gap: 6 }}>
+                            <button
+                              onClick={async () => {
+                                setDetailsLoading(true);
+                                try {
+                                  const details = await fetchJobDetails(m.job_id);
+                                  setSelectedJobDetails(details);
+                                } catch (e) {
+                                  alert("Failed to load details: " + (e instanceof Error ? e.message : String(e)));
+                                } finally {
+                                  setDetailsLoading(false);
+                                }
+                              }}
+                              style={{
+                                padding: "6px 12px",
+                                backgroundColor: "#27272a",
+                                color: "#fff",
+                                border: "none",
+                                borderRadius: 6,
+                                cursor: "pointer",
+                                fontSize: 12,
+                                fontWeight: 600,
+                              }}
+                            >
+                              Details
+                            </button>
                             <button
                               onClick={() => handleDecision(m.id, "approved")}
                               style={{
@@ -1200,6 +1430,49 @@ export default function App() {
                       </div>
                     </div>
                   ))}
+
+                  {/* Pagination Controls */}
+                  {inboxTotalPages > 1 && (
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "16px 0", borderTop: `1px solid ${C.border}`, marginTop: 8 }}>
+                      <button
+                        onClick={() => loadInbox(inboxPage - 1, inboxFilter, inboxSearch)}
+                        disabled={inboxPage <= 1}
+                        style={{
+                          padding: "8px 16px",
+                          borderRadius: 6,
+                          backgroundColor: inboxPage <= 1 ? "#27272a55" : "#27272a",
+                          color: inboxPage <= 1 ? C.muted : "#fff",
+                          border: "none",
+                          fontSize: 13,
+                          fontWeight: 600,
+                          cursor: inboxPage <= 1 ? "not-allowed" : "pointer",
+                        }}
+                      >
+                        &larr; Previous Page
+                      </button>
+
+                      <div style={{ fontSize: 13, color: C.muted }}>
+                        Page <strong style={{ color: "#fff" }}>{inboxPage}</strong> of <strong style={{ color: "#fff" }}>{inboxTotalPages}</strong>
+                      </div>
+
+                      <button
+                        onClick={() => loadInbox(inboxPage + 1, inboxFilter, inboxSearch)}
+                        disabled={inboxPage >= inboxTotalPages}
+                        style={{
+                          padding: "8px 16px",
+                          borderRadius: 6,
+                          backgroundColor: inboxPage >= inboxTotalPages ? "#27272a55" : "#27272a",
+                          color: inboxPage >= inboxTotalPages ? C.muted : "#fff",
+                          border: "none",
+                          fontSize: 13,
+                          fontWeight: 600,
+                          cursor: inboxPage >= inboxTotalPages ? "not-allowed" : "pointer",
+                        }}
+                      >
+                        Next Page &rarr;
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
