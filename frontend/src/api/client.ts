@@ -279,6 +279,8 @@ export interface PaginatedMatchesResponse {
     eligible: number;
     review: number;
     excluded: number;
+    approved?: number;
+    rejected?: number;
     total: number;
   };
 }
@@ -551,6 +553,30 @@ export function testGroqConnection(): Promise<{
 
 export function fetchPackages(): Promise<ActionPackageData[]> {
   return apiFetch<ActionPackageData[]>("/api/v1/packages");
+}
+
+export function fetchQueueMatches(): Promise<MatchItem[]> {
+  return apiFetch<MatchItem[]>("/api/v1/queue/matches");
+}
+
+export interface MatchDiagnosticsData {
+  total_internships: number;
+  eligible: number;
+  review: number;
+  excluded: number;
+  breakdown: Array<{ reason: string; count: number }>;
+  note: string;
+  overlapping_note?: string;
+  exclusion_reasons?: Record<string, number>;
+  review_unknowns?: Record<string, number>;
+}
+
+export function fetchMatchDiagnostics(): Promise<MatchDiagnosticsData> {
+  return apiFetch<MatchDiagnosticsData>("/api/v1/matches/diagnostics");
+}
+
+export function fetchActiveDiscoveryTask(): Promise<{ has_active: boolean; task: { task_id: number; status: string; progress: any } | null }> {
+  return apiFetch<{ has_active: boolean; task: { task_id: number; status: string; progress: any } | null }>("/api/v1/discovery/tasks/active");
 }
 
 export function createPackage(

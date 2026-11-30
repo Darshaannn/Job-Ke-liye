@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from app.core.encryption import EncryptionService
 from app.models.matching import Job
+from app.models.foundation import SystemSetting
 from app.models.preparation import ActionPackage, Approval
 from app.schemas.preparation import (
     ActionPackageCreate,
@@ -100,7 +101,9 @@ def create_action_package(
         verified_facts=verified,
     )
     groq_key = get_settings().groq_api_key
-    effective_consent = cloud_consent or payload.cloud_consent
+    backend_consent_row = db.scalar(select(SystemSetting).where(SystemSetting.key == "cloud_ai_consent"))
+    backend_consent = bool(backend_consent_row.value_bool) if backend_consent_row else False
+    effective_consent = backend_consent and (cloud_consent or payload.cloud_consent)
     effective_model = model or payload.model
     if effective_consent and groq_key:
         draft = GroqAIProvider(api_key=groq_key, cloud_consent=True, model=effective_model).generate_draft(job, ctx)

@@ -144,19 +144,26 @@ def parse_metadata_from_text(title: str, location: str, description: str) -> dic
     if m_dur:
         duration = f"{m_dur.group(1)} {m_dur.group(2)}"
 
-    # Country eligibility
+    # Country eligibility & remote scope
     country_eligibility = None
+    remote_scope = "unknown"
     if re.search(r"\b(india|mumbai|bengaluru|bangalore|hyderabad|pune|gurgaon|delhi|noida)\b", combined):
         country_eligibility = "India"
+        if work_arrangement == "remote":
+            remote_scope = "remote_india"
     elif re.search(r"\b(us only|united states only|usa only|u\.s\. only|must reside in the us)\b", combined):
         country_eligibility = "US Only"
+        remote_scope = "us_only"
     elif re.search(r"\b(worldwide|anywhere|global|all countries)\b", combined):
         country_eligibility = "Worldwide"
+        if work_arrangement == "remote":
+            remote_scope = "international_remote_india_eligible"
 
     return {
         "work_arrangement": work_arrangement,
         "internship_duration": duration,
         "country_eligibility": country_eligibility,
+        "remote_scope": remote_scope,
     }
 
 
@@ -208,6 +215,7 @@ def ingest_job_record(
     # 3. Classify employment type and extract metadata
     emp_type = classify_employment_type(record.title, record.employment_type, record.description_text)
     meta = parse_metadata_from_text(record.title, record.location_text, record.description_text)
+    effective_remote_scope = record.remote_scope if record.remote_scope != "unknown" else meta["remote_scope"]
 
     # 4. Lookup existing job via stable occurrence: (source_id, external_job_id)
     occ = db.scalar(
@@ -234,13 +242,13 @@ def ingest_job_record(
                 job.description_text = record.description_text
                 changed = True
             if record.location_text and job.location_text != record.location_text:
-                job.location_text = record.location_text
+                job.location_text = record.location_text[:120]
                 changed = True
             if emp_type and job.employment_type != emp_type:
                 job.employment_type = emp_type
                 changed = True
             if record.department and job.department != record.department:
-                job.department = record.department
+                job.department = record.department[:120]
                 changed = True
             if record.apply_url and occ.apply_url != record.apply_url:
                 occ.apply_url = record.apply_url
@@ -268,14 +276,15 @@ def ingest_job_record(
         else:
             # Recreate missing job row if orphaned occurrence
             c_hash = _canonical_hash(comp_name, record.title, record.location_text)
+            location_val = (record.location_text or "unknown")[:120]
             job = Job(
                 canonical_hash=c_hash,
                 company_name=comp_name,
-                title=record.title,
+                title=record.title[:200],
                 employment_type=emp_type,
-                location_text=record.location_text,
-                remote_scope=record.remote_scope,
-                department=record.department,
+                location_text=location_val,
+                remote_scope=effective_remote_scope,
+                department=(record.department or "")[:120] if record.department else None,
                 work_arrangement=meta["work_arrangement"],
                 country_eligibility=meta["country_eligibility"],
                 internship_duration=meta["internship_duration"],
@@ -310,14 +319,15 @@ def ingest_job_record(
             is_updated = True
         else:
             # Entirely new job
+            location_val = (record.location_text or "unknown")[:120]
             job = Job(
                 canonical_hash=c_hash,
                 company_name=comp_name,
-                title=record.title,
+                title=record.title[:200],
                 employment_type=emp_type,
-                location_text=record.location_text,
-                remote_scope=record.remote_scope,
-                department=record.department,
+                location_text=location_val,
+                remote_scope=effective_remote_scope,
+                department=(record.department or "")[:120] if record.department else None,
                 work_arrangement=meta["work_arrangement"],
                 country_eligibility=meta["country_eligibility"],
                 internship_duration=meta["internship_duration"],

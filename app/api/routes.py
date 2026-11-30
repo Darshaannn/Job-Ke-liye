@@ -309,7 +309,7 @@ def list_matches(
     if not include_closed:
         base_filter.append(Job.is_closed == False)
 
-    # Fast SQL filter counts for Job Inbox tabs
+    # Fast SQL filter counts for Job Inbox tabs (including approved and rejected)
     counts_query = (
         select(Match.eligibility_status, func.count(Match.id))
         .join(Job, Match.job_id == Job.id)
@@ -317,10 +317,25 @@ def list_matches(
         .group_by(Match.eligibility_status)
     )
     counts_raw = {r[0]: r[1] for r in db.execute(counts_query).all()}
+
+    approved_count = db.scalar(
+        select(func.count(Match.id))
+        .join(Job, Match.job_id == Job.id)
+        .where(*base_filter, Match.candidate_decision == "approved")
+    ) or 0
+
+    rejected_count = db.scalar(
+        select(func.count(Match.id))
+        .join(Job, Match.job_id == Job.id)
+        .where(*base_filter, Match.candidate_decision == "rejected")
+    ) or 0
+
     counts = {
         "eligible": counts_raw.get("eligible", 0),
         "review": counts_raw.get("review", 0),
         "excluded": counts_raw.get("excluded", 0),
+        "approved": approved_count,
+        "rejected": rejected_count,
         "total": sum(counts_raw.values()),
     }
 
@@ -329,26 +344,38 @@ def list_matches(
     if eligibility is not None:
         query_filters.append(Match.eligibility_status == eligibility.value)
     if decision is not None:
-        if decision == "none" or decision == "undecided":
+        if decision in {"none", "undecided"}:
             query_filters.append(Match.candidate_decision.is_(None))
         else:
             query_filters.append(Match.candidate_decision == decision)
     if company:
         query_filters.append(Job.company_name.ilike(f"%{company.strip()}%"))
-    if source_name:
-        query_filters.append(Source.name.ilike(f"%{source_name.strip()}%"))
     if search:
         search_term = f"%{search.strip()}%"
         query_filters.append(
             (Job.title.ilike(search_term)) | (Job.company_name.ilike(search_term)) | (Job.location_text.ilike(search_term))
         )
 
-    # Count matching items
+    # Subquery for 1:1 job occurrence mapping to eliminate duplication in joins
+    occ_sub = (
+        select(
+            JobOccurrence.job_id,
+            func.min(JobOccurrence.apply_url).label("apply_url"),
+            func.min(Source.name).label("source_name"),
+        )
+        .outerjoin(Source, JobOccurrence.source_id == Source.id)
+        .group_by(JobOccurrence.job_id)
+        .subquery()
+    )
+
+    if source_name:
+        query_filters.append(occ_sub.c.source_name.ilike(f"%{source_name.strip()}%"))
+
+    # Count matching items distinctly
     count_stmt = (
         select(func.count(Match.id))
         .join(Job, Match.job_id == Job.id)
-        .outerjoin(JobOccurrence, JobOccurrence.job_id == Job.id)
-        .outerjoin(Source, JobOccurrence.source_id == Source.id)
+        .outerjoin(occ_sub, occ_sub.c.job_id == Job.id)
         .where(*query_filters)
     )
     total_matching = db.scalar(count_stmt) or 0
@@ -356,10 +383,9 @@ def list_matches(
 
     # Main paginated query
     stmt = (
-        select(Match, Job, JobOccurrence.apply_url)
+        select(Match, Job, occ_sub.c.apply_url)
         .join(Job, Match.job_id == Job.id)
-        .outerjoin(JobOccurrence, JobOccurrence.job_id == Job.id)
-        .outerjoin(Source, JobOccurrence.source_id == Source.id)
+        .outerjoin(occ_sub, occ_sub.c.job_id == Job.id)
         .where(*query_filters)
     )
 
@@ -376,11 +402,7 @@ def list_matches(
     stmt = stmt.offset((page - 1) * page_size).limit(page_size)
 
     items: list[MatchOut] = []
-    seen_ids = set()
     for row, job, apply_url in db.execute(stmt).all():
-        if row.id in seen_ids:
-            continue
-        seen_ids.add(row.id)
         items.append(
             MatchOut(
                 id=row.id,
@@ -414,6 +436,93 @@ def list_matches(
         total_pages=total_pages,
         counts=counts,
     )
+
+
+@api_router.get("/matches/diagnostics")
+def get_match_diagnostics(
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    """Return diagnostic tally of why discovered internships are excluded or require review.
+    Excludes test provenance. Clearly notes that counts may overlap across vacancies.
+    """
+    from collections import Counter
+    from app.models.matching import Job, Match
+
+    test_job_subquery = select(JobOccurrence.job_id).where(
+        (JobOccurrence.external_job_id.in_(["e2e-intern-9001", "e2e-synthetic-9001"]))
+        | (JobOccurrence.source_id.in_(select(Source.id).where(Source.name == "test_synthetic")))
+    )
+
+    stmt = (
+        select(Match.explanation_json, Match.eligibility_status)
+        .join(Job, Match.job_id == Job.id)
+        .where(
+            Job.employment_type == "internship",
+            Job.is_closed == False,
+            Match.owner_id == "local_user",
+            Job.id.not_in(test_job_subquery),
+        )
+    )
+
+    categories: Counter[str] = Counter()
+    total_internships = 0
+    eligible_count = 0
+    review_count = 0
+    excluded_count = 0
+
+    for expl_json, elig in db.execute(stmt):
+        total_internships += 1
+        if elig == "eligible":
+            eligible_count += 1
+        elif elig == "review":
+            review_count += 1
+        else:
+            excluded_count += 1
+
+        try:
+            d = json.loads(expl_json)
+            reasons = d.get("exclusion_reasons", [])
+            unknowns = d.get("unknowns", [])
+            for r in reasons:
+                r_lower = r.lower()
+                if "outside india" in r_lower or "location" in r_lower:
+                    categories["Outside preferred location / outside India"] += 1
+                elif "senior" in r_lower or "full-time" in r_lower or "non-internship" in r_lower:
+                    categories["Role type mismatch (senior/full-time role)"] += 1
+                elif "domain" in r_lower or "unrelated" in r_lower:
+                    categories["Unrelated technical domain"] += 1
+                elif "stipend" in r_lower:
+                    categories["Stipend below minimum threshold"] += 1
+                elif "freshness" in r_lower or "age" in r_lower:
+                    categories["Posting age exceeds freshness preference"] += 1
+                else:
+                    categories[f"Other exclusion: {r[:45]}"] += 1
+
+            for u in unknowns:
+                u_lower = u.lower()
+                if "stipend" in u_lower:
+                    categories["Stipend amount/currency unknown or unverified"] += 1
+                elif "country eligibility" in u_lower or "apac" in u_lower or "unverified" in u_lower:
+                    categories["India remote eligibility unconfirmed (Needs Review)"] += 1
+                elif "domain" in u_lower:
+                    categories["Target role match unconfirmed (Needs Review)"] += 1
+                else:
+                    categories[f"Other review factor: {u[:45]}"] += 1
+        except Exception:
+            pass
+
+    return {
+        "total_internships": total_internships,
+        "eligible": eligible_count,
+        "review": review_count,
+        "excluded": excluded_count,
+        "breakdown": [
+            {"reason": reason, "count": count}
+            for reason, count in categories.most_common()
+        ],
+        "note": "A vacancy may match multiple criteria; category totals may overlap.",
+    }
 
 
 @api_router.get("/jobs/{job_id}/details")
@@ -1486,6 +1595,51 @@ def scan_all_enabled_sources(
     }
 
 
+@api_router.get("/discovery/tasks/active")
+def get_active_discovery_task(
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    """Retrieve active or most recently updated discovery task for UI hydration after reload."""
+    from app.models.discovery import Task
+
+    # First check pending or running
+    task = db.scalar(
+        select(Task)
+        .where(Task.task_type == "discovery_scan", Task.status.in_(["pending", "running", "cancelling"]))
+        .order_by(Task.id.desc())
+        .limit(1)
+    )
+    if task is None:
+        # Check most recent completed/cancelled/failed task
+        task = db.scalar(
+            select(Task)
+            .where(Task.task_type == "discovery_scan")
+            .order_by(Task.id.desc())
+            .limit(1)
+        )
+
+    if task is None:
+        return {"has_active": False, "task": None}
+
+    progress = {}
+    try:
+        progress = json.loads(task.payload_json or "{}")
+    except Exception:
+        pass
+
+    return {
+        "has_active": task.status in {"pending", "running", "cancelling"},
+        "task": {
+            "task_id": task.id,
+            "task_type": task.task_type,
+            "status": task.status,
+            "progress": progress,
+            "created_at": task.created_at.isoformat() if task.created_at else None,
+        },
+    }
+
+
 @api_router.get("/discovery/tasks/{task_id}")
 def get_discovery_task_status(
     task_id: int,
@@ -1534,6 +1688,62 @@ def cancel_discovery_task(
         db.commit()
 
     return {"task_id": task.id, "status": task.status}
+
+
+@api_router.get("/queue/matches", response_model=list[MatchOut])
+def get_queue_matches(
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> list[MatchOut]:
+    """Retrieve all approved opportunities independently for Application Queue without pagination limits."""
+    occ_sub = (
+        select(
+            JobOccurrence.job_id,
+            func.min(JobOccurrence.apply_url).label("apply_url"),
+        )
+        .group_by(JobOccurrence.job_id)
+        .subquery()
+    )
+
+    stmt = (
+        select(Match, Job, occ_sub.c.apply_url)
+        .join(Job, Match.job_id == Job.id)
+        .outerjoin(occ_sub, occ_sub.c.job_id == Job.id)
+        .where(
+            Match.owner_id == "local_user",
+            Match.candidate_decision == "approved",
+            Job.is_closed == False,
+        )
+        .order_by(Match.decided_at.desc().nullslast(), Match.fit_score.desc())
+    )
+
+    items: list[MatchOut] = []
+    for row, job, apply_url in db.execute(stmt).all():
+        items.append(
+            MatchOut(
+                id=row.id,
+                job_id=row.job_id,
+                company_name=job.company_name,
+                job_title=job.title,
+                profile_revision=row.profile_revision,
+                eligibility_status=EligibilityStatus(row.eligibility_status),
+                fit_score=row.fit_score,
+                ranker_version=row.ranker_version,
+                explanation=MatchExplanation.model_validate_json(row.explanation_json),
+                candidate_decision=row.candidate_decision,
+                decision_notes=row.decision_notes,
+                decided_at=row.decided_at,
+                location_text=job.location_text,
+                remote_scope=job.remote_scope,
+                stipend_min=job.stipend_min,
+                stipend_currency=job.stipend_currency,
+                stipend_period=job.stipend_period,
+                apply_url=apply_url or "",
+                posted_at=job.posted_at,
+                updated_at=row.updated_at,
+            )
+        )
+    return items
 
 
 @api_router.post("/matches/bulk-decision")

@@ -11,6 +11,7 @@ import {
   Filter,
   Globe,
   Inbox,
+  Info,
   LayoutDashboard,
   Menu,
   Play,
@@ -37,6 +38,7 @@ import {
   DashboardSummary,
   FactItem,
   MatchItem,
+  MatchDiagnosticsData,
   OutreachDraftData,
   PreferencesData,
   ProfileData,
@@ -54,6 +56,7 @@ import {
   deleteFact,
   deleteSource,
   executeApplication,
+  fetchActiveDiscoveryTask,
   fetchAiStatus,
   fetchAnalytics,
   fetchCompanies,
@@ -63,11 +66,13 @@ import {
   fetchFacts,
   fetchJobDetails,
   fetchMatches,
+  fetchMatchDiagnostics,
   fetchOnboardingStatus,
   fetchOutreachDrafts,
   fetchPackages,
   fetchPreferences,
   fetchProfile,
+  fetchQueueMatches,
   fetchSources,
   fetchTrackerItems,
   fetchReminders,
@@ -127,13 +132,17 @@ export default function App() {
   const [tab, setTab] = useState<NavTab>("overview");
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
   const [matches, setMatches] = useState<MatchItem[]>([]);
+  const [queueMatches, setQueueMatches] = useState<MatchItem[]>([]);
+  const [queueLoading, setQueueLoading] = useState<boolean>(false);
+  const [diagnostics, setDiagnostics] = useState<MatchDiagnosticsData | null>(null);
   const [inboxTotal, setInboxTotal] = useState<number>(0);
   const [inboxPage, setInboxPage] = useState<number>(1);
   const [inboxTotalPages, setInboxTotalPages] = useState<number>(1);
-  const [inboxCounts, setInboxCounts] = useState<{ eligible: number; review: number; excluded: number; total: number }>({ eligible: 0, review: 0, excluded: 0, total: 0 });
+  const [inboxCounts, setInboxCounts] = useState<{ eligible: number; review: number; excluded: number; approved?: number; rejected?: number; total: number }>({ eligible: 0, review: 0, excluded: 0, approved: 0, rejected: 0, total: 0 });
   const [inboxSearch, setInboxSearch] = useState<string>("");
   const [inboxLoading, setInboxLoading] = useState<boolean>(false);
   const [activeTaskId, setActiveTaskId] = useState<number | null>(null);
+  const [activeTaskStatus, setActiveTaskStatus] = useState<string>("idle");
   const [selectedJobDetails, setSelectedJobDetails] = useState<any>(null);
   const [detailsLoading, setDetailsLoading] = useState<boolean>(false);
   const [profile, setProfile] = useState<ProfileData | null>(null);
@@ -150,7 +159,7 @@ export default function App() {
   const [trackerItems, setTrackerItems] = useState<TrackerItemData[]>([]);
 
   // Inbox & Filter state
-  const [inboxFilter, setInboxFilter] = useState<string>("recommended");
+  const [inboxFilter, setInboxFilter] = useState<string>("all_vacancies");
   const [inboxSourceFilter, setInboxSourceFilter] = useState<string>("");
   const [inboxSortBy, setInboxSortBy] = useState<string>("fit_score");
   const [selectedMatchIds, setSelectedMatchIds] = useState<number[]>([]);
@@ -182,7 +191,7 @@ export default function App() {
   const [factVal, setFactVal] = useState("");
 
   // Application Queue AI package state
-  const [cloudConsent, setCloudConsent] = useState(true);
+  const [cloudConsent, setCloudConsent] = useState(false);
   const [selectedModel, setSelectedModel] = useState("openai/gpt-oss-120b");
   const [generatingPkgId, setGeneratingPkgId] = useState<number | null>(null);
   const [editingLetter, setEditingLetter] = useState<{ id: number; text: string } | null>(null);
@@ -246,10 +255,31 @@ export default function App() {
       setInboxTotalPages(res.total_pages);
       setInboxCounts(res.counts);
       setSelectedMatchIds([]);
+
+      // If recommended filter returns 0, fetch diagnostics
+      if (filter === "recommended" && res.total === 0) {
+        fetchMatchDiagnostics().then(setDiagnostics).catch(() => {});
+      }
     } catch (err) {
       console.error("Failed to load inbox page", err);
     } finally {
       setInboxLoading(false);
+    }
+  }
+
+  async function loadQueue() {
+    setQueueLoading(true);
+    try {
+      const [qItems, pkgs] = await Promise.all([
+        fetchQueueMatches(),
+        fetchPackages(),
+      ]);
+      setQueueMatches(qItems);
+      setPackages(pkgs);
+    } catch (err) {
+      console.error("Failed to load queue", err);
+    } finally {
+      setQueueLoading(false);
     }
   }
 
@@ -258,7 +288,8 @@ export default function App() {
     try {
       await bulkDecideMatches(selectedMatchIds, decision);
       await loadInbox(inboxPage);
-      await loadAll();
+      fetchDashboardSummary().then(setSummary).catch(() => {});
+      if (tab === "queue") loadQueue();
     } catch (e) {
       alert("Bulk decision failed: " + (e instanceof Error ? e.message : String(e)));
     }
@@ -270,9 +301,10 @@ export default function App() {
     try {
       const ob = await fetchOnboardingStatus();
       setOnboardingDone(ob.completed);
-      const [s, mRes, p, f, a, pr, src, ai, pkgs, comps, drafts, trk, rems, sched] = await Promise.all([
+      const [s, mRes, qItems, p, f, a, pr, src, ai, pkgs, comps, drafts, trk, rems, sched, activeTaskRes] = await Promise.all([
         fetchDashboardSummary(),
         fetchMatches({ page: 1, page_size: 25 }),
+        fetchQueueMatches(),
         fetchProfile(),
         fetchFacts(),
         fetchAnalytics(),
@@ -285,9 +317,11 @@ export default function App() {
         fetchTrackerItems(),
         fetchReminders(),
         fetchSchedulerSettings(),
+        fetchActiveDiscoveryTask().catch(() => null),
       ]);
       setSummary(s);
       setMatches(mRes.items);
+      setQueueMatches(qItems);
       setInboxTotal(mRes.total);
       setInboxPage(mRes.page);
       setInboxTotalPages(mRes.total_pages);
@@ -308,6 +342,13 @@ export default function App() {
       setTrackerItems(trk);
       setReminders(rems);
       setSchedulerSettings(sched);
+      if (activeTaskRes?.has_active && activeTaskRes.task) {
+        setActiveTaskId(activeTaskRes.task.task_id);
+        setActiveTaskStatus(activeTaskRes.task.status);
+        setScanning(activeTaskRes.task.status === "running" || activeTaskRes.task.status === "pending");
+      } else if (activeTaskRes?.task) {
+        setActiveTaskStatus(activeTaskRes.task.status);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Backend request failed.");
     } finally {
@@ -335,18 +376,8 @@ export default function App() {
     return () => es?.close();
   }, []);
 
-  // Filtered jobs in Job Inbox
-  const filteredMatches = matches.filter((m) => {
-    if (inboxFilter === "recommended") return m.eligibility_status === "eligible";
-    if (inboxFilter === "review") return m.eligibility_status === "review";
-    if (inboxFilter === "approved") return m.candidate_decision === "approved";
-    if (inboxFilter === "rejected") return m.candidate_decision === "rejected";
-    if (inboxFilter === "excluded") return m.eligibility_status === "excluded";
-    return true; // all_vacancies
-  });
-
-  // Approved matches for queue
-  const approvedMatches = matches.filter((m) => m.candidate_decision === "approved");
+  // Filtered jobs in Job Inbox - directly use server-paginated matches
+  const displayMatches = matches;
 
   // Handler: Save Preferences
   async function handleSavePreferences(e: React.FormEvent) {
@@ -368,6 +399,7 @@ export default function App() {
     let timer = setInterval(async () => {
       try {
         const t = await fetchDiscoveryTaskStatus(activeTaskId);
+        setActiveTaskStatus(t.status);
         if (t.status === "completed" || t.status === "failed" || t.status === "cancelled") {
           setActiveTaskId(null);
           setScanning(false);
@@ -379,8 +411,9 @@ export default function App() {
           } else {
             setScanMessage(`Discovery scan failed: ${t.error || "Unknown error"}`);
           }
-          // Refresh inbox and summary without blocking
+          // Refresh inbox, queue, and summary without blocking
           loadInbox(1);
+          loadQueue();
           fetchDashboardSummary().then(setSummary).catch(() => {});
         } else if (t.progress) {
           setScanMessage(`Scanning sources: ${t.progress.current_source || "in progress"} (${t.progress.sources_completed || 0}/${t.progress.sources_total || 27})`);
@@ -396,6 +429,7 @@ export default function App() {
     if (!activeTaskId) return;
     try {
       await cancelDiscoveryTask(activeTaskId);
+      setActiveTaskStatus("cancelling");
       setScanMessage("Cancelling discovery task...");
     } catch (e) {
       alert("Failed to cancel: " + (e instanceof Error ? e.message : String(e)));
@@ -405,15 +439,18 @@ export default function App() {
   // Handler: Start Automatic Discovery (Multi-Company)
   async function handleStartAutomaticDiscovery() {
     setScanning(true);
+    setActiveTaskStatus("queued");
     setScanMessage("Queueing multi-company ATS discovery background task...");
     setScanStats(null);
     try {
       const res = await scanAllSources();
       setActiveTaskId(res.task_id);
+      setActiveTaskStatus(res.status || "running");
       setScanMessage("Discovery scan queued (Task #" + res.task_id + "). Scanning in background...");
     } catch (err) {
       setScanMessage("Discovery scan failed to start: " + (err instanceof Error ? err.message : String(err)));
       setScanning(false);
+      setActiveTaskStatus("failed");
     }
   }
 
@@ -468,7 +505,9 @@ export default function App() {
   async function handleDecision(matchId: number, decision: "approved" | "rejected") {
     try {
       await decideMatch(matchId, decision);
-      await loadAll();
+      await loadInbox(inboxPage);
+      fetchDashboardSummary().then(setSummary).catch(() => {});
+      if (tab === "queue") loadQueue();
     } catch (err) {
       alert("Failed to record decision: " + (err instanceof Error ? err.message : String(err)));
     }
@@ -481,7 +520,8 @@ export default function App() {
     try {
       await createPackage(jobId, cloudConsent, selectedModel);
       setQueueActionMsg("Application package generated successfully!");
-      await loadAll();
+      await loadQueue();
+      fetchDashboardSummary().then(setSummary).catch(() => {});
     } catch (err) {
       setQueueActionMsg("Generation error: " + (err instanceof Error ? err.message : String(err)));
     } finally {
@@ -494,7 +534,7 @@ export default function App() {
     try {
       await updatePackage(packageId, coverLetter);
       setEditingLetter(null);
-      await loadAll();
+      await loadQueue();
       alert("Application package updated! A new package revision was created and prior approvals were invalidated.");
     } catch (err) {
       alert("Failed to save package draft: " + (err instanceof Error ? err.message : String(err)));
@@ -506,7 +546,7 @@ export default function App() {
     try {
       const res = await approvePackage(pkg.id, pkg.payload_hash, pkg.attachment_hash);
       alert(`Package approved for manual application! Nonce: ${res.nonce}`);
-      await loadAll();
+      await loadQueue();
     } catch (err) {
       alert("Approval error: " + (err instanceof Error ? err.message : String(err)));
     }
@@ -527,7 +567,8 @@ export default function App() {
         manual_confirmed: manualConfirmed,
       });
       alert(`Application handoff executed: ${res.status} (proof: ${res.proof_kind})`);
-      await loadAll();
+      await loadQueue();
+      fetchDashboardSummary().then(setSummary).catch(() => {});
     } catch (err) {
       alert("Execution error: " + (err instanceof Error ? err.message : String(err)));
     }
@@ -656,8 +697,8 @@ export default function App() {
           {[
             { id: "overview", label: "Overview", icon: LayoutDashboard },
             { id: "discovery", label: "Live Discovery", icon: Radio, badge: sources.filter((s) => s.enabled).length },
-            { id: "inbox", label: "Job Inbox", icon: Inbox, badge: matches.filter((m) => m.eligibility_status === "eligible").length },
-            { id: "queue", label: "Application Queue", icon: Briefcase, badge: approvedMatches.length },
+            { id: "inbox", label: "Job Inbox", icon: Inbox, badge: inboxCounts.eligible },
+            { id: "queue", label: "Application Queue", icon: Briefcase, badge: queueMatches.length },
             { id: "companies", label: "Companies", icon: Building2, badge: companies.length },
             { id: "outreach", label: "Outreach", icon: Send, badge: outreachDrafts.length },
             { id: "tracker", label: "Tracker", icon: CheckCircle2, badge: trackerItems.length },
@@ -675,7 +716,14 @@ export default function App() {
                 type="button"
                 aria-current={active ? "page" : undefined}
                 title={collapsed ? item.label : undefined}
-                onClick={() => setTab(item.id as NavTab)}
+                onClick={() => {
+                  setTab(item.id as NavTab);
+                  if (item.id === "inbox") {
+                    loadInbox(1);
+                  } else if (item.id === "queue") {
+                    loadQueue();
+                  }
+                }}
                 style={{
                   display: "flex",
                   alignItems: "center",
@@ -711,6 +759,16 @@ export default function App() {
         {/* Global Operational Status */}
         {!collapsed && summary && (
           <div style={{ padding: 12, borderTop: `1px solid ${C.border}`, fontSize: 12, display: "flex", flexDirection: "column", gap: 6 }}>
+            <div style={{ display: "flex", justifyContent: "space-between" }}>
+              <span style={{ color: C.muted }}>Task Status:</span>
+              <span style={{
+                color: activeTaskStatus === "running" ? C.green : activeTaskStatus === "cancelling" ? C.amber : activeTaskStatus === "failed" ? C.red : C.muted,
+                fontWeight: 600,
+                textTransform: "uppercase"
+              }}>
+                {activeTaskStatus}
+              </span>
+            </div>
             <div style={{ display: "flex", justifyContent: "space-between" }}>
               <span style={{ color: C.muted }}>DRY_RUN:</span>
               <span style={{ color: summary.controls.dry_run ? C.green : C.amber, fontWeight: 600 }}>{summary.controls.dry_run ? "ENABLED" : "LIVE"}</span>
@@ -790,19 +848,28 @@ export default function App() {
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 16 }}>
                 {[
                   { label: "Companies Scanned", val: summary?.counts.companies_scanned ?? sources.filter((s) => s.last_success_at).length, tab: "discovery", color: C.blue },
-                  { label: "Internships Discovered", val: summary?.counts.internships ?? matches.length, tab: "inbox", color: C.indigo },
+                  { label: "Internships Discovered", val: summary?.counts.internships ?? 0, tab: "inbox", filter: "all_vacancies", color: C.indigo },
                   { label: "Recommended Matches", val: summary?.counts.eligible ?? 0, tab: "inbox", filter: "recommended", color: C.green },
                   { label: "Needs Review", val: summary?.counts.review ?? 0, tab: "inbox", filter: "review", color: C.amber },
-                  { label: "Approved Opportunities", val: summary?.counts.approved ?? approvedMatches.length, tab: "queue", color: C.indigo },
+                  { label: "Approved Opportunities", val: summary?.counts.approved ?? queueMatches.length, tab: "queue", color: C.indigo },
                   { label: "Prepared Applications", val: summary?.counts.packages_prepared ?? packages.length, tab: "queue", color: C.blue },
                   { label: "Applications Submitted", val: summary?.counts.submitted ?? 0, tab: "tracker", color: C.green },
-                  { label: "Upcoming Follow-ups", val: outreachDrafts.length, tab: "outreach", color: C.amber },
+                  { label: "Upcoming Follow-ups", val: reminders.filter((r) => r.status === "pending").length, tab: "tracker", color: C.amber },
                 ].map((st, i) => (
                   <div
                     key={i}
                     onClick={() => {
-                      if (st.filter) setInboxFilter(st.filter);
-                      setTab(st.tab as NavTab);
+                      if (st.tab === "inbox") {
+                        const targetFilter = st.filter || "all_vacancies";
+                        setInboxFilter(targetFilter);
+                        setTab("inbox");
+                        loadInbox(1, targetFilter);
+                      } else if (st.tab === "queue") {
+                        setTab("queue");
+                        loadQueue();
+                      } else {
+                        setTab(st.tab as NavTab);
+                      }
                     }}
                     style={{
                       backgroundColor: C.surface,
@@ -849,7 +916,10 @@ export default function App() {
                     <span>Run Multi-Company ATS Discovery</span>
                   </button>
                   <button
-                    onClick={() => setTab("inbox")}
+                    onClick={() => {
+                      setTab("inbox");
+                      loadInbox(1, "all_vacancies");
+                    }}
                     style={{
                       display: "flex",
                       alignItems: "center",
@@ -1342,21 +1412,87 @@ export default function App() {
                 </div>
               )}
 
+              {/* Diagnostics Banner when Recommended is empty */}
+              {inboxFilter === "recommended" && matches.length === 0 && diagnostics && (
+                <div style={{
+                  backgroundColor: "#1e1b4b",
+                  border: "1px solid #4338ca",
+                  borderRadius: 8,
+                  padding: 16,
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 8,
+                }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 700, color: "#a5b4fc" }}>
+                    <Info size={18} />
+                    <span>Internship Recommendation Diagnostics ({diagnostics.total_internships} internships discovered)</span>
+                  </div>
+                  <p style={{ margin: 0, fontSize: 13, color: "#c7d2fe" }}>
+                    {diagnostics.overlapping_note || diagnostics.note}
+                  </p>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 8, marginTop: 4 }}>
+                    {diagnostics.breakdown?.map((b, idx) => (
+                      <div key={idx} style={{ backgroundColor: "#09090b88", padding: 8, borderRadius: 4, fontSize: 12 }}>
+                        <span style={{ color: C.muted }}>{b.reason}:</span> <strong>{b.count}</strong>
+                      </div>
+                    ))}
+                  </div>
+                  <div style={{ display: "flex", gap: 10, marginTop: 6 }}>
+                    <button
+                      onClick={() => {
+                        setInboxFilter("review");
+                        loadInbox(1, "review");
+                      }}
+                      style={{
+                        padding: "6px 12px",
+                        borderRadius: 4,
+                        backgroundColor: C.amber,
+                        color: "#000",
+                        fontWeight: 600,
+                        border: "none",
+                        fontSize: 12,
+                        cursor: "pointer",
+                      }}
+                    >
+                      View {inboxCounts.review} Under Review Roles
+                    </button>
+                    <button
+                      onClick={() => {
+                        setInboxFilter("all_vacancies");
+                        loadInbox(1, "all_vacancies");
+                      }}
+                      style={{
+                        padding: "6px 12px",
+                        borderRadius: 4,
+                        backgroundColor: "#312e81",
+                        color: "#fff",
+                        fontWeight: 600,
+                        border: "none",
+                        fontSize: 12,
+                        cursor: "pointer",
+                      }}
+                    >
+                      View All Vacancies ({inboxCounts.total})
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* Filter Tabs */}
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap", borderBottom: `1px solid ${C.border}`, paddingBottom: 12 }}>
                 {[
                   { id: "all_vacancies", label: "All Vacancies", count: inboxCounts.total },
                   { id: "recommended", label: "Recommended Matches", count: inboxCounts.eligible },
                   { id: "review", label: "Needs Review", count: inboxCounts.review },
-                  { id: "approved", label: "Approved for Prep", count: approvedMatches.length },
-                  { id: "rejected", label: "Rejected", count: 0 },
+                  { id: "approved", label: "Approved for Prep", count: inboxCounts.approved },
+                  { id: "rejected", label: "Rejected", count: inboxCounts.rejected },
                   { id: "excluded", label: "Excluded Roles", count: inboxCounts.excluded },
                 ].map((f) => (
                   <button
                     key={f.id}
                     onClick={() => {
                       setInboxFilter(f.id);
-                      loadInbox(1, f.id, inboxSearch);
+                      loadInbox(1, f.id, inboxSearch, inboxSourceFilter, inboxSortBy);
                     }}
                     style={{
                       padding: "8px 14px",
@@ -1702,7 +1838,11 @@ export default function App() {
                 {queueActionMsg && <div style={{ marginTop: 10, fontSize: 13, color: C.green }}>{queueActionMsg}</div>}
               </div>
 
-              {approvedMatches.length === 0 ? (
+              {queueLoading ? (
+                <div style={{ textAlign: "center", padding: 24, color: C.muted }}>
+                  Loading application queue...
+                </div>
+              ) : queueMatches.length === 0 ? (
                 <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 32, textAlign: "center" }}>
                   <Briefcase size={40} color={C.muted} style={{ margin: "0 auto 12px auto" }} />
                   <h3 style={{ fontSize: 16, fontWeight: 600, margin: "0 0 6px 0" }}>Application Queue is empty</h3>
@@ -1710,7 +1850,10 @@ export default function App() {
                     Approve internships from Job Inbox to automatically send them here for AI package preparation.
                   </p>
                   <button
-                    onClick={() => setTab("inbox")}
+                    onClick={() => {
+                      setTab("inbox");
+                      loadInbox(1, "all_vacancies");
+                    }}
                     style={{ padding: "8px 16px", backgroundColor: C.indigo, color: "#fff", border: "none", borderRadius: 6, cursor: "pointer", fontWeight: 600 }}
                   >
                     Go to Job Inbox
@@ -1718,7 +1861,7 @@ export default function App() {
                 </div>
               ) : (
                 <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-                  {approvedMatches.map((m) => {
+                  {queueMatches.map((m) => {
                     const existingPkg = packages.find((p) => p.job_id === m.job_id);
                     return (
                       <div key={m.id} style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 20, display: "flex", flexDirection: "column", gap: 14 }}>

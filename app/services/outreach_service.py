@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from app.models.application import ApplicationAttempt
 from app.models.matching import Job, Match
+from app.models.foundation import SystemSetting
 from app.models.outreach import Company, Contact, OutreachDraft
 from app.models.preparation import ActionPackage
 from app.schemas.outreach import (
@@ -279,7 +280,9 @@ def create_outreach_draft(
 
     # Generate draft: AI provider or offline template
     groq_key = get_settings().groq_api_key
-    if cloud_consent and groq_key:
+    backend_consent_row = db.scalar(select(SystemSetting).where(SystemSetting.key == "cloud_ai_consent"))
+    backend_consent = bool(backend_consent_row.value_bool) if backend_consent_row else False
+    if backend_consent and cloud_consent and groq_key:
         try:
             facts_block = "\n".join(f"- {k}: {v}" for _, k, v in verified[:6])
             prompt = (

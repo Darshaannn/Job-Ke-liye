@@ -124,7 +124,7 @@ def execute_discovery_scan_sync(task_id: int) -> dict:
                             apply_url=item.get("apply_url", ""),
                             description_text=item.get("description_text", item["title"]),
                             location_text=item.get("location_text", "unknown"),
-                            remote_scope="remote_india" if "remote" in item.get("location_text", "").lower() else "unknown",
+                            remote_scope="unknown",
                             employment_type=item.get("employment_type", ""),
                             department=item.get("department"),
                             posted_at=p_date,
@@ -184,9 +184,11 @@ def execute_discovery_scan_sync(task_id: int) -> dict:
                     batch_db.add(
                         PersistedEvent(
                             event_type="DISCOVERY_PROGRESS",
-                            payload_json=json.dumps({
-                                "task_id": task_id,
-                                "source": src.name,
+                            summary=f"Scanned {src.name} ({total_scanned}/{len(sources)})",
+                            task_id=task_id,
+                            source=src.name,
+                            outcome="in_progress",
+                            sanitized_details=json.dumps({
                                 "scanned": total_scanned,
                                 "total_sources": len(sources),
                             }),
@@ -226,6 +228,60 @@ def execute_discovery_scan_sync(task_id: int) -> dict:
     return {"status": "completed", "scanned": total_scanned}
 
 
+def execute_rescore_matches_sync(task_id: int) -> dict:
+    """Execute match rescoring off the FastAPI event loop in batches.
+    Skips unchanged/closed jobs when possible and checks for task cancellation.
+    """
+    logger.info("Executing background rescore task %s in worker thread pool", task_id)
+    session_factory = get_session_factory()
+    from app.core.encryption import EncryptionService, OSKeyringAdapter
+    from app.services import matching_service
+
+    enc = EncryptionService(OSKeyringAdapter(), auto_provision=True)
+
+    with session_factory() as init_db:
+        ctx = matching_service.build_candidate_match_context(init_db, enc)
+        task = init_db.get(Task, task_id)
+        if task and task.status in {"cancelling", "cancelled"}:
+            return {"status": "cancelled"}
+
+    batch_size = 50
+    offset = 0
+    total_rescored = 0
+
+    while True:
+        with session_factory() as check_db:
+            t = check_db.get(Task, task_id)
+            if t and t.status in {"cancelling", "cancelled"}:
+                logger.info("Rescore task %s cancelled by user", task_id)
+                return {"status": "cancelled", "rescored": total_rescored}
+
+        with session_factory() as batch_db:
+            jobs = batch_db.scalars(
+                select(Job).where(Job.is_closed == False).order_by(Job.id.asc()).offset(offset).limit(batch_size)
+            ).all()
+
+            if not jobs:
+                break
+
+            for j in jobs:
+                matching_service.score_job_with_context(batch_db, ctx, j, flush=False)
+                total_rescored += 1
+
+            batch_db.commit()
+            offset += batch_size
+
+    with session_factory() as fin_db:
+        t_fin = fin_db.get(Task, task_id)
+        if t_fin and t_fin.status not in {"cancelled", "failed"}:
+            t_fin.status = "completed"
+            t_fin.payload_json = json.dumps({"rescored": total_rescored})
+            fin_db.commit()
+
+    logger.info("Rescore task %s completed (%d jobs scored)", task_id, total_rescored)
+    return {"status": "completed", "rescored": total_rescored}
+
+
 async def background_worker_loop():
     """Background worker loop claiming queued background tasks and checking periodic schedules."""
     logger.info("Background worker loop started.")
@@ -256,20 +312,8 @@ async def background_worker_loop():
                         # Offload to bounded thread pool so FastAPI loop remains responsive
                         await loop.run_in_executor(_executor, execute_discovery_scan_sync, task_id)
                     elif task_type == "rescore_matches":
-                        from app.core.encryption import EncryptionService, OSKeyringAdapter
-                        from app.services import matching_service
-                        enc = EncryptionService(OSKeyringAdapter(), auto_provision=True)
-                        with session_factory() as s_db:
-                            ctx = matching_service.build_candidate_match_context(s_db, enc)
-                            jobs = s_db.query(Job).all()
-                            for j in jobs:
-                                matching_service.score_job_with_context(s_db, ctx, j, flush=False)
-                            s_db.commit()
-                        with session_factory() as s_db2:
-                            t = s_db2.get(Task, task_id)
-                            if t:
-                                t.status = "completed"
-                                s_db2.commit()
+                        # Offload rescoring to worker thread pool in controlled batches
+                        await loop.run_in_executor(_executor, execute_rescore_matches_sync, task_id)
             await asyncio.sleep(2)
         except asyncio.CancelledError:
             break
