@@ -59,9 +59,35 @@ export interface MatchItem {
 export interface ProfileData {
   owner_id: string;
   display_name: string;
-  contact: { email: string; phone: string | null; city: string };
+  contact: {
+    email: string;
+    phone: string | null;
+    city: string;
+    linkedin_url?: string | null;
+    github_url?: string | null;
+    portfolio_url?: string | null;
+  };
   is_synthetic: boolean;
   revision: number;
+}
+
+export interface ResumeVersionData {
+  id: number;
+  label: string;
+  filename: string;
+  is_active: boolean;
+  version: number;
+  content_hash: string;
+  created_at: string;
+}
+
+export interface AnswerBankItem {
+  id: number;
+  category: string;
+  question_pattern: string;
+  answer_text: string;
+  status: string;
+  version?: number;
 }
 
 export interface AnalyticsSummary {
@@ -338,7 +364,14 @@ export function fetchProfile(): Promise<ProfileData> {
 
 export function updateProfile(payload: {
   display_name: string;
-  contact: { email: string; phone: string | null; city: string };
+  contact: {
+    email: string;
+    phone: string | null;
+    city: string;
+    linkedin_url?: string | null;
+    github_url?: string | null;
+    portfolio_url?: string | null;
+  };
   is_synthetic: boolean;
 }): Promise<ProfileData> {
   return apiFetch<ProfileData>("/api/v1/profile", {
@@ -371,6 +404,9 @@ export async function parseResumeFile(file: File): Promise<{
   email?: string;
   phone?: string;
   city?: string;
+  linkedin_url?: string;
+  github_url?: string;
+  portfolio_url?: string;
   facts: { category: string; fact_key: string; value: string }[];
 }> {
   const form = new FormData();
@@ -746,6 +782,116 @@ export function fetchSchedulerSettings(): Promise<SchedulerSettingsData> {
 export function updateSchedulerSettings(payload: Partial<SchedulerSettingsData>): Promise<{ status: string }> {
   return apiFetch("/api/v1/scheduler/settings", {
     method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export interface AiSettingsData {
+  cloud_ai_consent: boolean;
+  selected_model: string;
+  task_routing: string;
+  token_budget: number;
+  offline_fallback: boolean;
+  groq_configured: boolean;
+  available_models: string[];
+}
+
+export function fetchAiSettings(): Promise<AiSettingsData> {
+  return apiFetch<AiSettingsData>("/api/v1/ai/settings");
+}
+
+export function updateAiSettings(payload: Partial<AiSettingsData>): Promise<{ status: string }> {
+  return apiFetch<{ status: string }>("/api/v1/ai/settings", {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchResumeVersions(): Promise<ResumeVersionData[]> {
+  return apiFetch<ResumeVersionData[]>("/api/v1/resume/versions");
+}
+
+export async function uploadResumeVersion(file: File, label = "Main Resume"): Promise<ResumeVersionData> {
+  const form = new FormData();
+  form.append("file", file);
+  form.append("label", label);
+  const res = await fetch("/api/v1/resume/versions", {
+    method: "POST",
+    credentials: "include",
+    headers: { "X-CSRF-Token": csrfToken },
+    body: form,
+  });
+  if (!res.ok) throw new Error(`Upload failed (${res.status})`);
+  return res.json();
+}
+
+export function activateResumeVersion(versionId: number): Promise<{ id: number; is_active: boolean }> {
+  return apiFetch<{ id: number; is_active: boolean }>(`/api/v1/resume/versions/${versionId}/activate`, {
+    method: "PUT",
+  });
+}
+
+export function deleteResumeVersion(versionId: number): Promise<void> {
+  return apiFetch<void>(`/api/v1/resume/versions/${versionId}`, {
+    method: "DELETE",
+  });
+}
+
+export function fetchAnswerBank(): Promise<AnswerBankItem[]> {
+  return apiFetch<AnswerBankItem[]>("/api/v1/answer-bank");
+}
+
+export function createAnswerBankEntry(payload: {
+  category: string;
+  question_pattern: string;
+  answer_text: string;
+}): Promise<AnswerBankItem> {
+  return apiFetch<AnswerBankItem>("/api/v1/answer-bank", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateAnswerBankEntry(
+  entryId: number,
+  payload: Partial<{ category: string; question_pattern: string; answer_text: string }>
+): Promise<AnswerBankItem> {
+  return apiFetch<AnswerBankItem>(`/api/v1/answer-bank/${entryId}`, {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteAnswerBankEntry(entryId: number): Promise<void> {
+  return apiFetch<void>(`/api/v1/answer-bank/${entryId}`, {
+    method: "DELETE",
+  });
+}
+
+export function fetchGmailStatus(): Promise<{
+  connected: boolean;
+  status: string;
+  account_email: string | null;
+  scopes: string[];
+  last_synced_at: string | null;
+  setup_instructions: string | null;
+}> {
+  return apiFetch("/api/v1/oauth/gmail/status");
+}
+
+export function revokeGmailOauth(): Promise<{ status: string }> {
+  return apiFetch("/api/v1/oauth/gmail/revoke", {
+    method: "POST",
+  });
+}
+
+export function ingestEmailJobAlert(payload: {
+  subject: string;
+  body: string;
+  sender?: string;
+}): Promise<{ status: string; job_id?: number; title?: string; company?: string; eligibility?: string }> {
+  return apiFetch("/api/v1/email/alerts/ingest", {
+    method: "POST",
     body: JSON.stringify(payload),
   });
 }

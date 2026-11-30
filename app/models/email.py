@@ -13,8 +13,11 @@ class OAuthConnection(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     provider: Mapped[str] = mapped_column(String(32), nullable=False, default="gmail")
+    account_email: Mapped[str | None] = mapped_column(String(200), nullable=True)
     scopes: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    encrypted_tokens: Mapped[str | None] = mapped_column(Text, nullable=True)
     revoked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
     )

@@ -2,7 +2,7 @@ import json
 from datetime import UTC, datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Request, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select, text, update
 from sqlalchemy.orm import Session
@@ -75,7 +75,9 @@ def health_live() -> dict[str, str]:
 @health_router.get("/health/ready")
 def health_ready(db: Session = Depends(get_db)) -> dict[str, str]:
     db.execute(text("SELECT 1"))
-    return {"status": "ready"}
+    # Return database name securely without exposing host credentials
+    res = db.execute(text("SELECT current_database()")).scalar()
+    return {"status": "ready", "database": str(res or "")}
 
 
 @api_router.post("/auth/session")
@@ -993,12 +995,67 @@ def parse_inbound_email(
     return email_service.classify_inbound_email(payload)
 
 
+@api_router.get("/oauth/gmail/status")
+def get_gmail_oauth_status(
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    return email_service.get_gmail_status(db)
+
+
 @api_router.post("/oauth/gmail/revoke")
 def revoke_gmail_oauth(
     _session: str = Depends(require_session),
     db: Session = Depends(get_db),
 ) -> dict[str, str]:
     return email_service.revoke_oauth(db)
+
+
+@api_router.post("/email/alerts/ingest")
+def ingest_email_job_alert(
+    payload: dict[str, str],
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+    enc: EncryptionService = Depends(get_encryption_service),
+) -> dict[str, object]:
+    """Parse a job alert email and ingest as a normalized vacancy into discovery & matching pipeline."""
+    subject = payload.get("subject", "")
+    body = payload.get("body", "")
+    sender = payload.get("sender", "")
+
+    parsed = email_service.parse_job_alert_email(subject, body, sender)
+    if not parsed:
+        return {"status": "skipped", "reason": "No relevant job alert keywords detected"}
+
+    # Ingest through the unified manual/alert pipeline
+    from app.services.discovery_service import ManualJobImport, import_manual_job
+    from app.services import matching_service
+
+    job_data = ManualJobImport(
+        source_name=str(parsed["provider"]),
+        external_job_id=f"alert-{abs(hash(subject + str(parsed.get('apply_url') or '')))}",
+        company_name=str(parsed["company"]),
+        title=str(parsed["title"]),
+        location_text=str(parsed["location"]),
+        remote_scope=str(parsed["remote_scope"]),
+        stipend_min=parsed["stipend_min"] if isinstance(parsed["stipend_min"], int) else None,
+        stipend_currency="INR" if parsed["stipend_min"] else None,
+        stipend_period="monthly" if parsed["stipend_min"] else "unknown",
+        description_text=str(parsed["description"]),
+    )
+    job_out = import_manual_job(db, job_data)
+    job_row = db.get(Job, job_out.id)
+    if job_row:
+        match_out = matching_service.score_job_for_profile(db, enc, job_row)
+        return {
+            "status": "ingested",
+            "job_id": job_out.id,
+            "title": job_out.title,
+            "company": job_out.company_name,
+            "eligibility": match_out.eligibility_status.value,
+            "fit_score": match_out.fit_score,
+        }
+    return {"status": "error", "reason": "Job ingestion failed"}
 
 
 @api_router.post("/applications/execute", response_model=application_service.ApplicationExecuteResult)
@@ -1845,6 +1902,147 @@ async def parse_resume(
         ) from exc
 
 
+@api_router.get("/resume/versions")
+def list_resume_versions(
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> list[dict[str, object]]:
+    from app.models.preparation import ResumeVersion
+
+    rows = db.scalars(
+        select(ResumeVersion)
+        .where(ResumeVersion.owner_id == "local_user")
+        .order_by(ResumeVersion.id.desc())
+    ).all()
+    return [
+        {
+            "id": r.id,
+            "label": r.label,
+            "filename": r.filename or r.label,
+            "is_active": r.is_active,
+            "version": r.version,
+            "content_hash": r.content_hash,
+            "created_at": r.created_at.isoformat() if r.created_at else None,
+        }
+        for r in rows
+    ]
+
+
+@api_router.post("/resume/versions", status_code=status.HTTP_201_CREATED)
+async def upload_resume_version(
+    file: UploadFile = File(...),
+    label: str = Form(default="Main Resume"),
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+    enc: EncryptionService = Depends(get_encryption_service),
+) -> dict[str, object]:
+    import hashlib
+    from app.models.preparation import ResumeVersion
+
+    content = await file.read()
+    if len(content) > 5 * 1024 * 1024:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Resume exceeds 5 MB limit.")
+
+    c_hash = hashlib.sha256(content).hexdigest()
+    # Encrypt binary as base64 in database
+    import base64
+
+    b64_content = base64.b64encode(content).decode("ascii")
+    enc_content = enc.encrypt(b64_content)
+
+    # Deactivate existing active resumes
+    existing = db.scalars(select(ResumeVersion).where(ResumeVersion.owner_id == "local_user")).all()
+    for ex in existing:
+        ex.is_active = False
+
+    new_ver = ResumeVersion(
+        owner_id="local_user",
+        label=label,
+        filename=file.filename or label,
+        is_active=True,
+        content_hash=c_hash,
+        encrypted_content=enc_content,
+        version=len(existing) + 1,
+    )
+    db.add(new_ver)
+    db.commit()
+    db.refresh(new_ver)
+    return {
+        "id": new_ver.id,
+        "label": new_ver.label,
+        "filename": new_ver.filename,
+        "is_active": new_ver.is_active,
+        "version": new_ver.version,
+        "content_hash": new_ver.content_hash,
+        "created_at": new_ver.created_at.isoformat() if new_ver.created_at else None,
+    }
+
+
+@api_router.put("/resume/versions/{version_id}/activate")
+def activate_resume_version(
+    version_id: int,
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    from app.models.preparation import ResumeVersion
+
+    resumes = db.scalars(select(ResumeVersion).where(ResumeVersion.owner_id == "local_user")).all()
+    target = None
+    for r in resumes:
+        if r.id == version_id:
+            r.is_active = True
+            target = r
+        else:
+            r.is_active = False
+    if target is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resume version not found.")
+    db.commit()
+    return {"id": target.id, "is_active": True, "label": target.label}
+
+
+@api_router.get("/resume/versions/{version_id}/download")
+def download_resume_version(
+    version_id: int,
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+    enc: EncryptionService = Depends(get_encryption_service),
+) -> Response:
+    import base64
+    from app.models.preparation import ResumeVersion
+
+    resume = db.scalar(
+        select(ResumeVersion).where(ResumeVersion.id == version_id, ResumeVersion.owner_id == "local_user")
+    )
+    if resume is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resume version not found.")
+
+    b64_content = enc.decrypt(resume.encrypted_content)
+    raw_bytes = base64.b64decode(b64_content)
+    media_type = "application/pdf" if (resume.filename or "").lower().endswith(".pdf") else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    return Response(
+        content=raw_bytes,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{resume.filename or "resume"}"'},
+    )
+
+
+@api_router.delete("/resume/versions/{version_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_resume_version(
+    version_id: int,
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> None:
+    from app.models.preparation import ResumeVersion
+
+    resume = db.scalar(
+        select(ResumeVersion).where(ResumeVersion.id == version_id, ResumeVersion.owner_id == "local_user")
+    )
+    if resume is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resume version not found.")
+    db.delete(resume)
+    db.commit()
+
+
 @api_router.get("/answer-bank")
 def list_answer_bank(
     _session: str = Depends(require_session),
@@ -1891,6 +2089,137 @@ def create_answer_bank_entry(
         "answer_text": entry.answer_text,
         "status": entry.status,
     }
+
+
+@api_router.put("/answer-bank/{entry_id}")
+def update_answer_bank_entry(
+    entry_id: int,
+    payload: dict[str, str],
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    from app.models.preparation import AnswerBankEntry
+
+    entry = db.scalar(
+        select(AnswerBankEntry).where(AnswerBankEntry.id == entry_id, AnswerBankEntry.owner_id == "local_user")
+    )
+    if entry is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Answer bank entry not found.")
+    if "category" in payload:
+        entry.category = payload["category"]
+    if "question_pattern" in payload:
+        entry.question_pattern = payload["question_pattern"]
+    if "answer_text" in payload:
+        entry.answer_text = payload["answer_text"]
+    entry.version += 1
+    db.commit()
+    return {
+        "id": entry.id,
+        "category": entry.category,
+        "question_pattern": entry.question_pattern,
+        "answer_text": entry.answer_text,
+        "status": entry.status,
+        "version": entry.version,
+    }
+
+
+@api_router.delete("/answer-bank/{entry_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_answer_bank_entry(
+    entry_id: int,
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> None:
+    from app.models.preparation import AnswerBankEntry
+
+    entry = db.scalar(
+        select(AnswerBankEntry).where(AnswerBankEntry.id == entry_id, AnswerBankEntry.owner_id == "local_user")
+    )
+    if entry is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Answer bank entry not found.")
+    db.delete(entry)
+    db.commit()
+
+
+@api_router.get("/ai/settings")
+def get_ai_settings(
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, object]:
+    from app.models.foundation import SystemSetting
+
+    consent_row = db.scalar(select(SystemSetting).where(SystemSetting.key == "cloud_ai_consent"))
+    model_row = db.scalar(select(SystemSetting).where(SystemSetting.key == "selected_ai_model"))
+    routing_row = db.scalar(select(SystemSetting).where(SystemSetting.key == "ai_task_routing"))
+    token_row = db.scalar(select(SystemSetting).where(SystemSetting.key == "ai_token_budget"))
+    fallback_row = db.scalar(select(SystemSetting).where(SystemSetting.key == "ai_offline_fallback"))
+
+    return {
+        "cloud_ai_consent": bool(consent_row.value_bool) if consent_row else False,
+        "selected_model": model_row.value_text if model_row and model_row.value_text else "openai/gpt-oss-120b",
+        "task_routing": routing_row.value_text if routing_row and routing_row.value_text else "auto",
+        "token_budget": int(token_row.value_text) if token_row and token_row.value_text else 2000,
+        "offline_fallback": bool(fallback_row.value_bool) if fallback_row else True,
+        "groq_configured": bool(settings.groq_api_key),
+        "available_models": ["openai/gpt-oss-120b", "openai/gpt-oss-20b"],
+    }
+
+
+@api_router.put("/ai/settings")
+def update_ai_settings(
+    payload: dict[str, object],
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    from app.models.foundation import SystemSetting
+
+    if "cloud_ai_consent" in payload:
+        consent_val = bool(payload["cloud_ai_consent"])
+        row = db.scalar(select(SystemSetting).where(SystemSetting.key == "cloud_ai_consent"))
+        if not row:
+            row = SystemSetting(key="cloud_ai_consent", value_bool=consent_val)
+            db.add(row)
+        else:
+            row.value_bool = consent_val
+
+    if "selected_model" in payload:
+        model_val = str(payload["selected_model"])
+        row = db.scalar(select(SystemSetting).where(SystemSetting.key == "selected_ai_model"))
+        if not row:
+            row = SystemSetting(key="selected_ai_model", value_bool=False, value_text=model_val)
+            db.add(row)
+        else:
+            row.value_text = model_val
+
+    if "task_routing" in payload:
+        routing_val = str(payload["task_routing"])
+        row = db.scalar(select(SystemSetting).where(SystemSetting.key == "ai_task_routing"))
+        if not row:
+            row = SystemSetting(key="ai_task_routing", value_bool=False, value_text=routing_val)
+            db.add(row)
+        else:
+            row.value_text = routing_val
+
+    if "token_budget" in payload:
+        token_val = str(payload["token_budget"])
+        row = db.scalar(select(SystemSetting).where(SystemSetting.key == "ai_token_budget"))
+        if not row:
+            row = SystemSetting(key="ai_token_budget", value_bool=False, value_text=token_val)
+            db.add(row)
+        else:
+            row.value_text = token_val
+
+    if "offline_fallback" in payload:
+        fallback_val = bool(payload["offline_fallback"])
+        row = db.scalar(select(SystemSetting).where(SystemSetting.key == "ai_offline_fallback"))
+        if not row:
+            row = SystemSetting(key="ai_offline_fallback", value_bool=fallback_val)
+            db.add(row)
+        else:
+            row.value_bool = fallback_val
+
+    db.commit()
+    return {"status": "saved"}
 
 
 @api_router.get("/ai/status")

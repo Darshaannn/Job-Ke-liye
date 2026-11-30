@@ -95,6 +95,21 @@ import {
   updateProfile,
   updateTrackerStatus,
   upsertSource,
+  fetchResumeVersions,
+  uploadResumeVersion,
+  activateResumeVersion,
+  deleteResumeVersion,
+  fetchAnswerBank,
+  createAnswerBankEntry,
+  updateAnswerBankEntry,
+  deleteAnswerBankEntry,
+  fetchAiSettings,
+  updateAiSettings,
+  fetchGmailStatus,
+  revokeGmailOauth,
+  ResumeVersionData,
+  AnswerBankItem,
+  AiSettingsData,
 } from "./api/client";
 
 type NavTab =
@@ -185,10 +200,21 @@ export default function App() {
   const [profEmail, setProfEmail] = useState("");
   const [profPhone, setProfPhone] = useState("");
   const [profCity, setProfCity] = useState("Mumbai");
+  const [profLinkedIn, setProfLinkedIn] = useState("");
+  const [profGitHub, setProfGitHub] = useState("");
+  const [profPortfolio, setProfPortfolio] = useState("");
   const [profMsg, setProfMsg] = useState<string | null>(null);
   const [factCat, setFactCat] = useState("technical_skills");
   const [factKey, setFactKey] = useState("");
   const [factVal, setFactVal] = useState("");
+  const [reconfigureOpen, setReconfigureOpen] = useState(false);
+  const [resumeVersions, setResumeVersions] = useState<ResumeVersionData[]>([]);
+  const [answerBankEntries, setAnswerBankEntries] = useState<AnswerBankItem[]>([]);
+  const [newAnswerCategory, setNewAnswerCategory] = useState("general");
+  const [newAnswerQuestion, setNewAnswerQuestion] = useState("");
+  const [newAnswerText, setNewAnswerText] = useState("");
+  const [gmailStatus, setGmailStatus] = useState<{ connected: boolean; status: string; account_email: string | null; scopes: string[]; setup_instructions: string | null } | null>(null);
+  const [gmailMsg, setGmailMsg] = useState<string | null>(null);
 
   // Application Queue AI package state
   const [cloudConsent, setCloudConsent] = useState(false);
@@ -301,7 +327,7 @@ export default function App() {
     try {
       const ob = await fetchOnboardingStatus();
       setOnboardingDone(ob.completed);
-      const [s, mRes, qItems, p, f, a, pr, src, ai, pkgs, comps, drafts, trk, rems, sched, activeTaskRes] = await Promise.all([
+      const [s, mRes, qItems, p, f, a, pr, src, ai, pkgs, comps, drafts, trk, rems, sched, activeTaskRes, rVers, aBank, gStat, aiSet] = await Promise.all([
         fetchDashboardSummary(),
         fetchMatches({ page: 1, page_size: 25 }),
         fetchQueueMatches(),
@@ -318,6 +344,10 @@ export default function App() {
         fetchReminders(),
         fetchSchedulerSettings(),
         fetchActiveDiscoveryTask().catch(() => null),
+        fetchResumeVersions().catch(() => []),
+        fetchAnswerBank().catch(() => []),
+        fetchGmailStatus().catch(() => null),
+        fetchAiSettings().catch(() => null),
       ]);
       setSummary(s);
       setMatches(mRes.items);
@@ -332,6 +362,9 @@ export default function App() {
       setProfEmail(p.contact.email);
       setProfPhone(p.contact.phone || "");
       setProfCity(p.contact.city);
+      setProfLinkedIn(p.contact.linkedin_url || "");
+      setProfGitHub(p.contact.github_url || "");
+      setProfPortfolio(p.contact.portfolio_url || "");
       setAnalytics(a);
       setPrefs(pr);
       setSources(src);
@@ -342,6 +375,13 @@ export default function App() {
       setTrackerItems(trk);
       setReminders(rems);
       setSchedulerSettings(sched);
+      setResumeVersions(rVers);
+      setAnswerBankEntries(aBank);
+      setGmailStatus(gStat);
+      if (aiSet) {
+        setCloudConsent(aiSet.cloud_ai_consent);
+        setSelectedModel(aiSet.selected_model);
+      }
       if (activeTaskRes?.has_active && activeTaskRes.task) {
         setActiveTaskId(activeTaskRes.task.task_id);
         setActiveTaskStatus(activeTaskRes.task.status);
@@ -2552,59 +2592,148 @@ export default function App() {
           {/* TAB 9: CANDIDATE PROFILE */}
           {tab === "profile" && (
             <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
-              <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 20 }}>
-                <h2 style={{ fontSize: 18, fontWeight: 700, margin: "0 0 6px 0" }}>Candidate Profile & Knowledge Base</h2>
-                <p style={{ color: C.muted, fontSize: 13, margin: 0 }}>
-                  Manage verified personal details, education, technical skills, and resume data for matching and package drafting.
-                </p>
-                {profMsg && <div style={{ marginTop: 10, fontSize: 13, color: C.green }}>{profMsg}</div>}
+              <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 20, display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
+                <div>
+                  <h2 style={{ fontSize: 18, fontWeight: 700, margin: "0 0 6px 0" }}>Candidate Profile & Knowledge Base</h2>
+                  <p style={{ color: C.muted, fontSize: 13, margin: 0 }}>
+                    Manage verified personal details, education, technical skills, resume versions, and answer bank.
+                  </p>
+                </div>
+                <div style={{ display: "flex", gap: 10 }}>
+                  <button
+                    onClick={() => {
+                      if (confirm("Reconfigure Profile: This will allow you to replace incorrect details, upload a fresh resume, and verify facts. Proceed?")) {
+                        setProfMsg("Ready to reconfigure. Upload your resume or edit personal information below.");
+                      }
+                    }}
+                    style={{
+                      padding: "8px 16px",
+                      backgroundColor: C.amber,
+                      color: "#000",
+                      fontWeight: 700,
+                      borderRadius: 6,
+                      border: "none",
+                      cursor: "pointer",
+                      fontSize: 13,
+                    }}
+                  >
+                    Reconfigure My Profile
+                  </button>
+                </div>
+                {profMsg && <div style={{ width: "100%", marginTop: 10, fontSize: 13, color: C.green }}>{profMsg}</div>}
               </div>
 
-              {/* Resume Upload Box */}
+              {/* Resume Version Management & Upload */}
               <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 20 }}>
-                <h3 style={{ fontSize: 15, fontWeight: 600, marginBottom: 10, display: "flex", alignItems: "center", gap: 8 }}>
+                <h3 style={{ fontSize: 15, fontWeight: 600, marginBottom: 12, display: "flex", alignItems: "center", gap: 8 }}>
                   <Upload size={16} />
-                  <span>Resume Parsing & Extraction (PDF / DOCX)</span>
+                  <span>Resume Version Management & Parsing (PDF / DOCX)</span>
                 </h3>
-                <input
-                  type="file"
-                  accept=".pdf,.docx,.txt"
-                  onChange={async (e) => {
-                    const file = e.target.files?.[0];
-                    if (!file) return;
-                    setProfMsg("Parsing resume...");
-                    try {
-                      const res = await parseResumeFile(file);
-                      if (res.candidate_name) setProfName(res.candidate_name);
-                      if (res.email) setProfEmail(res.email);
-                      if (res.phone) setProfPhone(res.phone);
-                      if (res.city) setProfCity(res.city);
-                      for (const f of res.facts) {
-                        await createFact(f);
+                <div style={{ display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap", marginBottom: 16 }}>
+                  <input
+                    type="file"
+                    accept=".pdf,.docx"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      setProfMsg("Uploading resume version and extracting facts...");
+                      try {
+                        const uploaded = await uploadResumeVersion(file, file.name);
+                        const res = await parseResumeFile(file);
+                        if (res.candidate_name) setProfName(res.candidate_name);
+                        if (res.email) setProfEmail(res.email);
+                        if (res.phone) setProfPhone(res.phone);
+                        if (res.city) setProfCity(res.city);
+                        if (res.linkedin_url) setProfLinkedIn(res.linkedin_url);
+                        if (res.github_url) setProfGitHub(res.github_url);
+                        if (res.portfolio_url) setProfPortfolio(res.portfolio_url);
+                        for (const f of res.facts) {
+                          await createFact(f);
+                        }
+                        setProfMsg(`Resume '${uploaded.filename}' saved and parsed successfully! Extracted ${res.facts.length} facts.`);
+                        await loadAll();
+                      } catch (err) {
+                        setProfMsg("Resume upload/parse failed: " + (err instanceof Error ? err.message : String(err)));
                       }
-                      setProfMsg(`Resume parsed successfully! Extracted ${res.facts.length} facts.`);
-                      await loadAll();
-                    } catch (err) {
-                      setProfMsg("Resume parse failed: " + (err instanceof Error ? err.message : String(err)));
-                    }
-                  }}
-                  style={{ color: C.muted, fontSize: 13 }}
-                />
+                    }}
+                    style={{ color: C.muted, fontSize: 13 }}
+                  />
+                  <span style={{ fontSize: 12, color: C.muted }}>Upload a fresh resume to automatically extract verified qualifications.</span>
+                </div>
+
+                {/* Resume Versions List */}
+                {resumeVersions.length > 0 && (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                    <div style={{ fontSize: 13, fontWeight: 600, color: C.muted }}>Saved Resume Versions:</div>
+                    {resumeVersions.map((rv) => (
+                      <div key={rv.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "10px 14px", backgroundColor: "#09090b", borderRadius: 6, border: `1px solid ${rv.is_active ? C.indigo : C.border}` }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                          <FileText size={16} color={rv.is_active ? C.indigo : C.muted} />
+                          <div>
+                            <span style={{ fontWeight: 600, fontSize: 14 }}>{rv.filename}</span>
+                            <span style={{ fontSize: 11, color: C.muted, marginLeft: 8 }}>v{rv.version} &bull; {rv.created_at ? new Date(rv.created_at).toLocaleDateString() : ""}</span>
+                            {rv.is_active && (
+                              <span style={{ fontSize: 10, padding: "2px 6px", borderRadius: 10, backgroundColor: "#6366f122", color: C.indigo, fontWeight: 700, marginLeft: 8 }}>ACTIVE</span>
+                            )}
+                          </div>
+                        </div>
+                        <div style={{ display: "flex", gap: 8 }}>
+                          {!rv.is_active && (
+                            <button
+                              onClick={async () => {
+                                await activateResumeVersion(rv.id);
+                                await loadAll();
+                              }}
+                              style={{ padding: "4px 10px", backgroundColor: "#27272a", color: C.text, border: "none", borderRadius: 4, cursor: "pointer", fontSize: 12 }}
+                            >
+                              Set Active
+                            </button>
+                          )}
+                          <a
+                            href={`/api/v1/resume/versions/${rv.id}/download`}
+                            download
+                            style={{ padding: "4px 10px", backgroundColor: "#27272a", color: C.indigo, borderRadius: 4, textDecoration: "none", fontSize: 12 }}
+                          >
+                            Download
+                          </a>
+                          <button
+                            onClick={async () => {
+                              if (confirm(`Delete resume version '${rv.filename}'?`)) {
+                                await deleteResumeVersion(rv.id);
+                                await loadAll();
+                              }
+                            }}
+                            style={{ background: "none", border: "none", color: C.red, cursor: "pointer", padding: 4 }}
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* Editable Personal Information */}
               <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 20 }}>
-                <h3 style={{ fontSize: 15, fontWeight: 600, marginBottom: 12 }}>Personal Information</h3>
+                <h3 style={{ fontSize: 15, fontWeight: 600, marginBottom: 12 }}>Personal & Professional Information</h3>
                 <form
                   onSubmit={async (e) => {
                     e.preventDefault();
                     try {
                       await updateProfile({
                         display_name: profName,
-                        contact: { email: profEmail, phone: profPhone || null, city: profCity },
+                        contact: {
+                          email: profEmail,
+                          phone: profPhone || null,
+                          city: profCity,
+                          linkedin_url: profLinkedIn || null,
+                          github_url: profGitHub || null,
+                          portfolio_url: profPortfolio || null,
+                        },
                         is_synthetic: false,
                       });
-                      setProfMsg("Personal information updated!");
+                      setProfMsg("Personal profile saved and verified!");
                       await loadAll();
                     } catch (err) {
                       setProfMsg("Update failed: " + (err instanceof Error ? err.message : String(err)));
@@ -2642,7 +2771,7 @@ export default function App() {
                     />
                   </div>
                   <div>
-                    <label style={{ fontSize: 12, color: C.muted, display: "block", marginBottom: 4 }}>City</label>
+                    <label style={{ fontSize: 12, color: C.muted, display: "block", marginBottom: 4 }}>Current City</label>
                     <input
                       type="text"
                       value={profCity}
@@ -2651,8 +2780,28 @@ export default function App() {
                       required
                     />
                   </div>
+                  <div>
+                    <label style={{ fontSize: 12, color: C.muted, display: "block", marginBottom: 4 }}>LinkedIn URL</label>
+                    <input
+                      type="text"
+                      placeholder="https://linkedin.com/in/username"
+                      value={profLinkedIn}
+                      onChange={(e) => setProfLinkedIn(e.target.value)}
+                      style={{ width: "100%", padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6 }}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ fontSize: 12, color: C.muted, display: "block", marginBottom: 4 }}>GitHub / Portfolio URL</label>
+                    <input
+                      type="text"
+                      placeholder="https://github.com/username"
+                      value={profGitHub}
+                      onChange={(e) => setProfGitHub(e.target.value)}
+                      style={{ width: "100%", padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6 }}
+                    />
+                  </div>
                   <button type="submit" style={{ gridColumn: "span 2", padding: "10px 16px", backgroundColor: C.indigo, color: "#fff", border: "none", borderRadius: 6, cursor: "pointer", fontWeight: 600 }}>
-                    Save Personal Profile
+                    Save & Verify Candidate Profile
                   </button>
                 </form>
               </div>
@@ -2692,7 +2841,7 @@ export default function App() {
                     setFactVal("");
                     await loadAll();
                   }}
-                  style={{ display: "flex", gap: 10 }}
+                  style={{ display: "flex", gap: 10, flexWrap: "wrap" }}
                 >
                   <select
                     value={factCat}
@@ -2703,14 +2852,16 @@ export default function App() {
                     <option value="education">Education</option>
                     <option value="experience">Experience</option>
                     <option value="projects">Projects</option>
-                    <option value="links">Links (GitHub / LinkedIn)</option>
+                    <option value="availability">Availability</option>
+                    <option value="achievements">Achievements</option>
+                    <option value="links">Links</option>
                   </select>
                   <input
                     type="text"
                     placeholder="Key (e.g. programming_languages, degree)"
                     value={factKey}
                     onChange={(e) => setFactKey(e.target.value)}
-                    style={{ flex: 1, padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6 }}
+                    style={{ flex: 1, minWidth: 150, padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6 }}
                     required
                   />
                   <input
@@ -2718,11 +2869,104 @@ export default function App() {
                     placeholder="Value (e.g. Python, TypeScript, React)"
                     value={factVal}
                     onChange={(e) => setFactVal(e.target.value)}
-                    style={{ flex: 2, padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6 }}
+                    style={{ flex: 2, minWidth: 200, padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6 }}
                     required
                   />
                   <button type="submit" style={{ padding: "8px 14px", backgroundColor: C.indigo, color: "#fff", border: "none", borderRadius: 6, cursor: "pointer", fontWeight: 600 }}>
                     Add Fact
+                  </button>
+                </form>
+              </div>
+
+              {/* Answer Bank Section */}
+              <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 20 }}>
+                <h3 style={{ fontSize: 15, fontWeight: 600, marginBottom: 12 }}>Answer Bank ({answerBankEntries.length} Reusable Answers)</h3>
+                <p style={{ color: C.muted, fontSize: 13, marginBottom: 16 }}>
+                  Verified reusable answers for internship application questions (e.g. 'Tell me about yourself', 'Why this role?').
+                </p>
+
+                {answerBankEntries.length > 0 && (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 10, marginBottom: 16 }}>
+                    {answerBankEntries.map((ab) => (
+                      <div key={ab.id} style={{ backgroundColor: "#09090b", padding: 12, borderRadius: 6, border: `1px solid ${C.border}` }}>
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 6 }}>
+                          <div>
+                            <span style={{ fontSize: 11, padding: "2px 6px", borderRadius: 4, backgroundColor: "#27272a", color: C.indigo, fontWeight: 600, marginRight: 8 }}>
+                              {ab.category.toUpperCase()}
+                            </span>
+                            <strong style={{ fontSize: 14 }}>{ab.question_pattern}</strong>
+                          </div>
+                          <button
+                            onClick={async () => {
+                              if (confirm("Delete this answer bank entry?")) {
+                                await deleteAnswerBankEntry(ab.id);
+                                await loadAll();
+                              }
+                            }}
+                            style={{ background: "none", border: "none", color: C.red, cursor: "pointer", padding: 2 }}
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </div>
+                        <div style={{ fontSize: 13, color: "#d1d5db", whiteSpace: "pre-wrap" }}>{ab.answer_text}</div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* Add Answer Bank Entry */}
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!newAnswerQuestion || !newAnswerText) return;
+                    try {
+                      await createAnswerBankEntry({
+                        category: newAnswerCategory,
+                        question_pattern: newAnswerQuestion,
+                        answer_text: newAnswerText,
+                      });
+                      setNewAnswerQuestion("");
+                      setNewAnswerText("");
+                      await loadAll();
+                    } catch (err) {
+                      alert("Failed to save answer: " + (err instanceof Error ? err.message : String(err)));
+                    }
+                  }}
+                  style={{ display: "flex", flexDirection: "column", gap: 10 }}
+                >
+                  <div style={{ display: "flex", gap: 10 }}>
+                    <select
+                      value={newAnswerCategory}
+                      onChange={(e) => setNewAnswerCategory(e.target.value)}
+                      style={{ padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6 }}
+                    >
+                      <option value="about_me">About Me</option>
+                      <option value="motivation">Role Motivation</option>
+                      <option value="technical_experience">Technical Experience</option>
+                      <option value="projects">Project Explanations</option>
+                      <option value="availability">Joining Availability</option>
+                      <option value="compensation">Compensation Expectations</option>
+                      <option value="general">General</option>
+                    </select>
+                    <input
+                      type="text"
+                      placeholder="Question Pattern (e.g. 'Why are you interested in this internship?')"
+                      value={newAnswerQuestion}
+                      onChange={(e) => setNewAnswerQuestion(e.target.value)}
+                      style={{ flex: 1, padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6 }}
+                      required
+                    />
+                  </div>
+                  <textarea
+                    placeholder="Your verified answer text..."
+                    value={newAnswerText}
+                    onChange={(e) => setNewAnswerText(e.target.value)}
+                    rows={3}
+                    style={{ width: "100%", padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6, fontSize: 13 }}
+                    required
+                  />
+                  <button type="submit" style={{ alignSelf: "flex-start", padding: "8px 16px", backgroundColor: C.indigo, color: "#fff", border: "none", borderRadius: 6, cursor: "pointer", fontWeight: 600 }}>
+                    Save to Answer Bank
                   </button>
                 </form>
               </div>
@@ -2906,21 +3150,29 @@ export default function App() {
                     <input
                       type="checkbox"
                       checked={cloudConsent}
-                      onChange={(e) => setCloudConsent(e.target.checked)}
+                      onChange={async (e) => {
+                        const val = e.target.checked;
+                        setCloudConsent(val);
+                        await updateAiSettings({ cloud_ai_consent: val });
+                      }}
                       style={{ width: 16, height: 16 }}
                     />
-                    <span>Explicit Cloud AI Consent (Allow Groq for application package & outreach generation)</span>
+                    <span>Explicit Cloud AI Consent (Persisted in PostgreSQL; required before sending facts to Groq)</span>
                   </label>
 
                   <div>
                     <label style={{ fontSize: 12, color: C.muted, display: "block", marginBottom: 4 }}>Groq Model</label>
                     <select
                       value={selectedModel}
-                      onChange={(e) => setSelectedModel(e.target.value)}
+                      onChange={async (e) => {
+                        const val = e.target.value;
+                        setSelectedModel(val);
+                        await updateAiSettings({ selected_model: val });
+                      }}
                       style={{ width: "100%", maxWidth: 400, padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6 }}
                     >
-                      <option value="openai/gpt-oss-120b">openai/gpt-oss-120b (Complex generation)</option>
-                      <option value="openai/gpt-oss-20b">openai/gpt-oss-20b (Lighter generation)</option>
+                      <option value="openai/gpt-oss-120b">openai/gpt-oss-120b (Complex application packages)</option>
+                      <option value="openai/gpt-oss-20b">openai/gpt-oss-20b (Lighter drafting tasks)</option>
                     </select>
                   </div>
 
@@ -2942,6 +3194,62 @@ export default function App() {
                     {groqTestMsg && <span style={{ fontSize: 13, color: groqTestMsg.includes("successfully") ? C.green : C.amber }}>{groqTestMsg}</span>}
                   </div>
                 </div>
+              </div>
+
+              {/* Gmail Integration & Email Job Alerts */}
+              <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 24 }}>
+                <h2 style={{ fontSize: 18, fontWeight: 700, margin: "0 0 6px 0" }}>Gmail & Job Alert Integration</h2>
+                <p style={{ color: C.muted, fontSize: 13, marginBottom: 16 }}>
+                  Connect Gmail for authorized internship alert discovery and recruiter response tracking.
+                </p>
+
+                {gmailStatus && (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: 12, backgroundColor: "#09090b", borderRadius: 6 }}>
+                      <div>
+                        <div style={{ fontWeight: 600, fontSize: 14 }}>
+                          Status: <span style={{ color: gmailStatus.connected ? C.green : C.amber, textTransform: "uppercase" }}>{gmailStatus.status.replace("_", " ")}</span>
+                        </div>
+                        {gmailStatus.account_email && (
+                          <div style={{ fontSize: 12, color: C.muted, marginTop: 4 }}>
+                            Connected Account: <strong>{gmailStatus.account_email}</strong>
+                          </div>
+                        )}
+                        {gmailStatus.setup_instructions && (
+                          <div style={{ fontSize: 12, color: C.muted, marginTop: 4, maxWidth: 650 }}>
+                            {gmailStatus.setup_instructions}
+                          </div>
+                        )}
+                      </div>
+                      <div style={{ display: "flex", gap: 8 }}>
+                        {gmailStatus.connected ? (
+                          <button
+                            onClick={async () => {
+                              if (confirm("Revoke Gmail OAuth access?")) {
+                                await revokeGmailOauth();
+                                setGmailMsg("Gmail access revoked.");
+                                await loadAll();
+                              }
+                            }}
+                            style={{ padding: "8px 14px", backgroundColor: C.red, color: "#fff", border: "none", borderRadius: 6, cursor: "pointer", fontSize: 12, fontWeight: 600 }}
+                          >
+                            Revoke Access
+                          </button>
+                        ) : (
+                          <button
+                            onClick={() => {
+                              alert("Google Cloud OAuth Setup: Set GMAIL_CLIENT_ID and GMAIL_CLIENT_SECRET in backend .env to enable OAuth callback.");
+                            }}
+                            style={{ padding: "8px 14px", backgroundColor: C.indigo, color: "#fff", border: "none", borderRadius: 6, cursor: "pointer", fontSize: 12, fontWeight: 600 }}
+                          >
+                            Connect Gmail
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    {gmailMsg && <div style={{ fontSize: 12, color: C.green }}>{gmailMsg}</div>}
+                  </div>
+                )}
               </div>
 
               {/* Periodic Scheduled Discovery Settings */}

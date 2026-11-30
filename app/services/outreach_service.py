@@ -3,7 +3,7 @@ import logging
 import re
 import socket
 from datetime import UTC, datetime
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -28,7 +28,7 @@ logger = logging.getLogger("careerpilot.outreach")
 
 
 def is_safe_public_url(url: str) -> bool:
-    """SSRF guard: blocks loopback, private networks, cloud metadata (169.254), and local files."""
+    """SSRF guard: blocks loopback, private networks, cloud metadata (169.254), IPv6 local, and local files."""
     try:
         parsed = urlparse(url)
         if parsed.scheme not in {"http", "https"}:
@@ -36,35 +36,62 @@ def is_safe_public_url(url: str) -> bool:
         hostname = parsed.hostname
         if not hostname:
             return False
-        
+
         # Block known sensitive hostnames
-        if hostname.lower() in {"localhost", "127.0.0.1", "0.0.0.0", "metadata.google.internal"}:
+        if hostname.lower() in {
+            "localhost",
+            "127.0.0.1",
+            "0.0.0.0",
+            "::1",
+            "metadata.google.internal",
+            "instance-data",
+        }:
             return False
 
-        # Resolve IP and verify it is a global public IP
-        ip_str = socket.gethostbyname(hostname)
-        ip = ipaddress.ip_address(ip_str)
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved:
-            return False
+        # Resolve all addresses (both IPv4 and IPv6) to prevent DNS rebinding to internal addresses
+        addr_infos = socket.getaddrinfo(hostname, None)
+        for family, _, _, _, sockaddr in addr_infos:
+            ip_str = sockaddr[0]
+            ip = ipaddress.ip_address(ip_str)
+            if (
+                ip.is_private
+                or ip.is_loopback
+                or ip.is_link_local
+                or ip.is_multicast
+                or ip.is_reserved
+                or ip.is_unspecified
+            ):
+                return False
         return True
     except Exception:
         return False
 
 
 def fetch_safe_page_content(url: str, timeout_s: float = 6.0, max_bytes: int = 250_000) -> str:
-    """Fetch public page content with SSRF checks, size limit, and timeout."""
-    if not is_safe_public_url(url):
-        return ""
-    try:
-        with httpx.Client(timeout=timeout_s, follow_redirects=True, max_redirects=3) as client:
-            resp = client.get(url, headers={"User-Agent": "CareerPilot-Research/1.0 (Public Research)"})
-            # Re-check final redirected URL
-            if not is_safe_public_url(str(resp.url)):
+    """Fetch public page content with step-by-step redirect validation, size limit, and timeout."""
+    current_url = url
+    for _ in range(4):  # max 3 redirect hops
+        if not is_safe_public_url(current_url):
+            return ""
+        try:
+            with httpx.Client(timeout=timeout_s, follow_redirects=False) as client:
+                resp = client.get(
+                    current_url,
+                    headers={"User-Agent": "CareerPilot-Research/1.0 (Public Research)"},
+                )
+                if resp.is_redirect:
+                    loc = resp.headers.get("location")
+                    if not loc:
+                        return ""
+                    current_url = urljoin(current_url, loc)
+                    continue
+                if resp.status_code == 200:
+                    # Stream or slice bounded bytes
+                    return resp.text[:max_bytes]
                 return ""
-            if resp.status_code == 200:
-                return resp.text[:max_bytes]
-    except Exception as exc:
-        logger.debug("Failed safe fetch for %s: %s", url, exc)
+        except Exception as exc:
+            logger.debug("Failed safe fetch for %s: %s", current_url, exc)
+            return ""
     return ""
 
 

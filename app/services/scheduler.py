@@ -7,7 +7,7 @@ import asyncio
 import json
 import logging
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 from sqlalchemy import select, update
 from app.db.session import get_session_factory
@@ -160,7 +160,7 @@ def execute_discovery_scan_sync(task_id: int) -> dict:
                     # Detect and mark jobs that were closed / removed from this source board
                     discovery_service.detect_and_close_missing_jobs(batch_db, src.id, active_ext_ids)
 
-                    # Update source success timestamp and task progress
+                    # Update source success timestamp and task progress + renew worker lease
                     src_to_upd = batch_db.get(Source, src.id)
                     if src_to_upd:
                         src_to_upd.last_success_at = datetime.now(UTC)
@@ -168,6 +168,9 @@ def execute_discovery_scan_sync(task_id: int) -> dict:
 
                     t_to_upd = batch_db.get(Task, task_id)
                     if t_to_upd:
+                        now_utc = datetime.now(UTC)
+                        t_to_upd.heartbeat_at = now_utc
+                        t_to_upd.lease_expires_at = now_utc + timedelta(seconds=300)
                         t_to_upd.payload_json = json.dumps({
                             "scanned": total_scanned,
                             "total_sources": len(sources),
@@ -267,6 +270,13 @@ def execute_rescore_matches_sync(task_id: int) -> dict:
             for j in jobs:
                 matching_service.score_job_with_context(batch_db, ctx, j, flush=False)
                 total_rescored += 1
+
+            # Renew lease heartbeat for rescore batch
+            t_b = batch_db.get(Task, task_id)
+            if t_b:
+                now_u = datetime.now(UTC)
+                t_b.heartbeat_at = now_u
+                t_b.lease_expires_at = now_u + timedelta(seconds=180)
 
             batch_db.commit()
             offset += batch_size

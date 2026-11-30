@@ -52,6 +52,9 @@ class ContactInfo(BaseModel):
     email: str = Field(min_length=3, max_length=120)
     phone: str | None = Field(default=None, max_length=32)
     city: str = Field(default="Mumbai", max_length=64)
+    linkedin_url: str | None = Field(default=None, max_length=255)
+    github_url: str | None = Field(default=None, max_length=255)
+    portfolio_url: str | None = Field(default=None, max_length=255)
 
 
 class ProfileUpdate(BaseModel):

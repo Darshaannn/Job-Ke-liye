@@ -29,6 +29,11 @@ try:
         if health_data.get("status") != "ready":
             print(f"[ERROR] Test server at port {TEST_PORT} is not ready.")
             sys.exit(1)
+        db_name = health_data.get("database", "")
+        if "test" not in db_name.lower():
+            print(f"\n[FATAL TEST ISOLATION FAILURE] Server on port {TEST_PORT} is connected to database '{db_name}', NOT a test database!")
+            print("Refusing to run tests against non-test database.")
+            sys.exit(1)
 except Exception as e:
     print(f"\n[TEST SERVER CHECK FAILED]")
     print(f"Could not connect to isolated test server on port {TEST_PORT}: {e}")
