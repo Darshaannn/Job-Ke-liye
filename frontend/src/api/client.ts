@@ -52,6 +52,11 @@ export interface MatchItem {
   stipend_currency?: string | null;
   stipend_period?: string;
   apply_url?: string;
+  original_posting_url?: string;
+  source_provider?: string;
+  source_board?: string;
+  external_job_id?: string;
+  description_text?: string;
   posted_at?: string | null;
   updated_at: string;
 }
@@ -199,7 +204,8 @@ export interface ContactData {
 export interface OutreachDraftData {
   id: number;
   company_id: number;
-  contact_id: number;
+  contact_id: number | null;
+  job_id?: number | null;
   channel: "linkedin_manual" | "email_draft";
   outreach_type: "speculative" | "post_application";
   subject: string;
@@ -407,8 +413,38 @@ export async function parseResumeFile(file: File): Promise<{
   linkedin_url?: string;
   github_url?: string;
   portfolio_url?: string;
+  professional_summary?: string;
+  education?: Array<{
+    degree: string;
+    specialization?: string;
+    institution: string;
+    graduation_year?: string;
+    score?: string;
+  }>;
+  categorized_skills?: {
+    programming_languages?: string[];
+    frameworks?: string[];
+    databases?: string[];
+    ai_ml?: string[];
+    tools_and_platforms?: string[];
+  };
+  projects_structured?: Array<{
+    title: string;
+    description: string;
+    technologies?: string[];
+    github_url?: string;
+    live_url?: string;
+  }>;
+  experience_structured?: Array<{
+    company: string;
+    designation: string;
+    duration?: string;
+    description?: string;
+  }>;
+  achievements?: string[];
   facts: { category: string; fact_key: string; value: string }[];
 }> {
+
   const form = new FormData();
   form.append("file", file);
   const res = await fetch("/api/v1/resume/parse", {
@@ -710,7 +746,8 @@ export function fetchOutreachDrafts(companyId?: number): Promise<OutreachDraftDa
 
 export function createOutreachDraft(payload: {
   company_id: number;
-  contact_id: number;
+  contact_id?: number | null;
+  job_id?: number | null;
   channel: "linkedin_manual" | "email_draft";
   outreach_type: "speculative" | "post_application";
 }): Promise<OutreachDraftData> {

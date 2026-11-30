@@ -34,6 +34,7 @@ class NormalizedJobRecord(BaseModel):
     company_name: str
     title: str
     apply_url: str = ""
+    original_posting_url: str = ""
     description_text: str
     location_text: str = "unknown"
     remote_scope: str = "unknown"
@@ -71,6 +72,7 @@ class ManualJobImport(BaseModel):
     stipend_period: str = "unknown"
     description_text: str = Field(min_length=1, max_length=20000)
     apply_url: str = Field(default="", max_length=500)
+    original_posting_url: str = Field(default="", max_length=500)
     posted_at: datetime | None = None
 
 
@@ -253,6 +255,10 @@ def ingest_job_record(
             if record.apply_url and occ.apply_url != record.apply_url:
                 occ.apply_url = record.apply_url
                 changed = True
+            if record.original_posting_url and occ.original_posting_url != record.original_posting_url:
+                occ.original_posting_url = record.original_posting_url
+                changed = True
+
             if record.stipend_min is not None and job.stipend_min != record.stipend_min:
                 job.stipend_min = record.stipend_min
                 job.stipend_max = record.stipend_max
@@ -314,9 +320,11 @@ def ingest_job_record(
                 source_id=source.id,
                 external_job_id=record.external_job_id,
                 apply_url=record.apply_url,
+                original_posting_url=record.original_posting_url or record.apply_url,
             )
             db.add(new_occ)
             is_updated = True
+
         else:
             # Entirely new job
             location_val = (record.location_text or "unknown")[:120]
@@ -348,7 +356,9 @@ def ingest_job_record(
                 source_id=source.id,
                 external_job_id=record.external_job_id,
                 apply_url=record.apply_url,
+                original_posting_url=record.original_posting_url or record.apply_url,
             )
+
             db.add(new_occ)
             is_new = True
 
@@ -400,6 +410,7 @@ def import_manual_job(db: Session, payload: ManualJobImport) -> JobOut:
         company_name=payload.company_name,
         title=payload.title,
         apply_url=payload.apply_url,
+        original_posting_url=payload.original_posting_url or payload.apply_url,
         description_text=payload.description_text,
         location_text=payload.location_text,
         remote_scope=payload.remote_scope,
@@ -523,17 +534,20 @@ def fetch_greenhouse_board(board_token: str, timeout_s: float = 12.0) -> list[di
         # Parse posted/updated date
         posted_at = item.get("updated_at") or item.get("first_published") or ""
 
+        apply_url_val = str(item.get("absolute_url", ""))
         results.append(
             {
                 "external_job_id": str(item.get("id", "")),
                 "title": str(item.get("title", "")),
                 "location_text": str((item.get("location") or {}).get("name", "unknown")),
-                "apply_url": str(item.get("absolute_url", "")),
+                "apply_url": apply_url_val,
+                "original_posting_url": apply_url_val,
                 "description_text": clean_text,
                 "employment_type": str(item.get("employment_type") or ""),
                 "posted_at": posted_at,
             }
         )
+
     return results
 
 
@@ -565,17 +579,21 @@ def fetch_lever_board(site: str, timeout_s: float = 12.0) -> list[dict[str, str]
             except Exception:
                 pass
 
+        hosted_url = str(item.get("hostedUrl", ""))
+        apply_url_val = str(item.get("applyUrl", "") or hosted_url)
         results.append(
             {
                 "external_job_id": str(item.get("id", "")),
                 "title": str(item.get("text", "")),
                 "location_text": loc,
-                "apply_url": str(item.get("hostedUrl", "")),
+                "apply_url": apply_url_val,
+                "original_posting_url": hosted_url,
                 "description_text": str(item.get("descriptionPlain", "") or item.get("text", "")),
                 "employment_type": commitment,
                 "posted_at": posted_str,
             }
         )
+
     return results
 
 
@@ -593,17 +611,21 @@ def fetch_ashby_board(board_name: str, timeout_s: float = 12.0) -> list[dict[str
     
     results: list[dict[str, str]] = []
     for item in data.get("jobs", []):
+        job_url = str(item.get("jobUrl", ""))
+        apply_url_val = str(item.get("applyUrl", "") or job_url)
         results.append(
             {
                 "external_job_id": str(item.get("id", "")),
                 "title": str(item.get("title", "")),
                 "location_text": str(item.get("location", "unknown")),
-                "apply_url": str(item.get("jobUrl", "") or item.get("applyUrl", "")),
+                "apply_url": apply_url_val,
+                "original_posting_url": job_url or apply_url_val,
                 "description_text": str(item.get("descriptionPlain", "") or item.get("title", "")),
                 "employment_type": str(item.get("employmentType") or ""),
                 "posted_at": str(item.get("publishedAt") or ""),
             }
         )
+
     return results
 
 

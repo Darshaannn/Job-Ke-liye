@@ -40,8 +40,14 @@ class MatchOut(BaseModel):
     stipend_currency: str | None = None
     stipend_period: str = "unknown"
     apply_url: str = ""
+    original_posting_url: str = ""
+    source_provider: str = ""
+    source_board: str = ""
+    external_job_id: str = ""
+    description_text: str = ""
     posted_at: datetime | None = None
     updated_at: datetime
+
 
 
 class PaginatedMatchesOut(BaseModel):

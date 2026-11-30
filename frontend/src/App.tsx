@@ -188,6 +188,11 @@ export default function App() {
   const [scanMessage, setScanMessage] = useState<string | null>(null);
   const [atsSource, setAtsSource] = useState<"greenhouse" | "lever" | "ashby">("greenhouse");
   const [atsBoard, setAtsBoard] = useState("vercel");
+  const [showAddSourceModal, setShowAddSourceModal] = useState(false);
+  const [newSourceName, setNewSourceName] = useState("");
+  const [newSourceBoard, setNewSourceBoard] = useState("");
+  const [newSourceCompany, setNewSourceCompany] = useState("");
+  const [newSourceCareers, setNewSourceCareers] = useState("");
 
   // Manual import state
   const [manualComp, setManualComp] = useState("");
@@ -246,6 +251,14 @@ export default function App() {
   // Outreach state
   const [selectedCompId, setSelectedCompId] = useState<number | null>(null);
   const [selectedContactId, setSelectedContactId] = useState<number | null>(null);
+  const [outreachSelectedJob, setOutreachSelectedJob] = useState<{ jobId: number; title: string; company: string; location: string; applyUrl: string } | null>(null);
+  const [outreachPurpose, setOutreachPurpose] = useState<string>("general_inquiry");
+  const [showAddContactModal, setShowAddContactModal] = useState<boolean>(false);
+  const [newContactName, setNewContactName] = useState<string>("");
+  const [newContactRole, setNewContactRole] = useState<string>("");
+  const [newContactEmail, setNewContactEmail] = useState<string>("");
+  const [newContactLinkedin, setNewContactLinkedin] = useState<string>("");
+  const [newContactVerified, setNewContactVerified] = useState<boolean>(true);
   const [outreachChannel, setOutreachChannel] = useState<"linkedin_manual" | "email_draft">("linkedin_manual");
   const [outreachType, setOutreachType] = useState<"speculative" | "post_application">("speculative");
   const [outreachGenMsg, setOutreachGenMsg] = useState<string | null>(null);
@@ -511,6 +524,33 @@ export default function App() {
     }
   }
 
+  // Handler: Add New Source
+  async function handleCreateSource(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newSourceBoard.trim()) {
+      alert("Please provide the Board Identifier.");
+      return;
+    }
+    try {
+      await upsertSource({
+        name: newSourceName.trim() || newSourceBoard.trim(),
+        board_identifier: newSourceBoard.trim(),
+        company_name: newSourceCompany.trim() || undefined,
+        careers_url: newSourceCareers.trim() || undefined,
+        enabled: true,
+      });
+      alert(`Source '${newSourceBoard}' added to monitored directory!`);
+      setShowAddSourceModal(false);
+      setNewSourceName("");
+      setNewSourceBoard("");
+      setNewSourceCompany("");
+      setNewSourceCareers("");
+      await loadAll();
+    } catch (err) {
+      alert("Failed to add source: " + (err instanceof Error ? err.message : String(err)));
+    }
+  }
+
   // Handler: Single ATS Board Scan
   async function handleSingleAtsScan(e: React.FormEvent) {
     e.preventDefault();
@@ -646,8 +686,8 @@ export default function App() {
 
   // Handler: Generate Outreach Draft
   async function handleGenerateOutreach() {
-    if (!selectedCompId || !selectedContactId) {
-      alert("Select both a target company and a contact.");
+    if (!selectedCompId) {
+      alert("Please select a target company.");
       return;
     }
     setOutreachGenMsg("Generating personalized outreach draft...");
@@ -655,6 +695,7 @@ export default function App() {
       await createOutreachDraft({
         company_id: selectedCompId,
         contact_id: selectedContactId,
+        job_id: outreachSelectedJob ? outreachSelectedJob.jobId : null,
         channel: outreachChannel,
         outreach_type: outreachType,
       });
@@ -662,6 +703,36 @@ export default function App() {
       await loadAll();
     } catch (err) {
       setOutreachGenMsg("Draft generation failed: " + (err instanceof Error ? err.message : String(err)));
+    }
+  }
+
+  // Handler: Add New Hiring Contact
+  async function handleCreateContact(e: React.FormEvent) {
+    e.preventDefault();
+    if (!selectedCompId || !newContactName.trim() || !newContactRole.trim()) {
+      alert("Please provide at least the contact name and role title.");
+      return;
+    }
+    try {
+      const created = await createContact({
+        company_id: selectedCompId,
+        full_name: newContactName.trim(),
+        role_title: newContactRole.trim(),
+        email: newContactEmail.trim() || undefined,
+        linkedin_url: newContactLinkedin.trim() || undefined,
+        is_verified_hiring_contact: newContactVerified,
+      });
+      const updatedContacts = await fetchContacts(selectedCompId);
+      setContacts(updatedContacts);
+      setSelectedContactId(created.id);
+      setShowAddContactModal(false);
+      setNewContactName("");
+      setNewContactRole("");
+      setNewContactEmail("");
+      setNewContactLinkedin("");
+      alert("Hiring contact added successfully!");
+    } catch (err) {
+      alert("Failed to add contact: " + (err instanceof Error ? err.message : String(err)));
     }
   }
 
@@ -1133,14 +1204,32 @@ export default function App() {
               <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 20 }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
                   <div>
-                    <h3 style={{ fontSize: 16, fontWeight: 600, margin: 0 }}>Verified Company Sources ({sources.length})</h3>
+                    <h3 style={{ fontSize: 16, fontWeight: 600, margin: 0 }}>Verified Company Sources Directory ({sources.length})</h3>
                     <p style={{ fontSize: 12, color: C.muted, margin: "4px 0 0 0" }}>
-                      India-eligible remote technology startups, AI companies, and company watchlist boards.
+                      Continuously monitored ATS endpoints for software & AI engineering internships and entry-level positions.
                     </p>
                   </div>
+                  <button
+                    onClick={() => setShowAddSourceModal(true)}
+                    style={{
+                      padding: "6px 14px",
+                      backgroundColor: C.indigo,
+                      color: "#fff",
+                      border: "none",
+                      borderRadius: 6,
+                      fontSize: 12,
+                      fontWeight: 600,
+                      cursor: "pointer",
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 6,
+                    }}
+                  >
+                    + Find New Company Sources
+                  </button>
                 </div>
 
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))", gap: 12 }}>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))", gap: 14 }}>
                   {sources.map((s) => (
                     <div
                       key={s.id}
@@ -1148,21 +1237,22 @@ export default function App() {
                         backgroundColor: "#09090b",
                         border: `1px solid ${C.border}`,
                         borderRadius: 6,
-                        padding: 12,
+                        padding: 14,
                         display: "flex",
                         flexDirection: "column",
-                        gap: 8,
+                        gap: 10,
                       }}
                     >
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
                         <div>
-                          <div style={{ fontWeight: 600, fontSize: 14 }}>{s.company_name || s.board_identifier}</div>
+                          <div style={{ fontWeight: 700, fontSize: 14, color: C.text }}>{s.company_name || s.board_identifier}</div>
                           <div style={{ fontSize: 11, color: C.muted }}>
-                            {s.name} ({s.board_identifier || "manual careers"})
+                            ATS: <span style={{ textTransform: "capitalize", color: "#38bdf8" }}>{s.name}</span> | Board: <code style={{ color: "#d4d4d8" }}>{s.board_identifier}</code>
                           </div>
                         </div>
                         <input
                           type="checkbox"
+                          title="Enable / Disable background scanning for this company"
                           checked={s.enabled}
                           onChange={async (e) => {
                             await upsertSource({
@@ -1177,23 +1267,112 @@ export default function App() {
                           style={{ cursor: "pointer", width: 16, height: 16 }}
                         />
                       </div>
+
+                      {/* Source Relevance Information */}
+                      <div style={{ fontSize: 11, color: "#a1a1aa", lineHeight: 1.4, backgroundColor: "#18181b", padding: 8, borderRadius: 4 }}>
+                        <div><strong>Monitored for:</strong> AI/ML, Full-Stack, Backend, SDE, Data internships</div>
+                        <div style={{ marginTop: 2 }}><strong>Scope:</strong> Remote India / Global APAC eligible</div>
+                      </div>
+
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 11 }}>
                         {s.careers_url ? (
-                          <a href={s.careers_url} target="_blank" rel="noreferrer" style={{ color: C.indigo, display: "flex", alignItems: "center", gap: 4 }}>
-                            <span>Careers URL</span>
+                          <a href={s.careers_url} target="_blank" rel="noreferrer" style={{ color: C.indigo, display: "flex", alignItems: "center", gap: 4, textDecoration: "none" }}>
+                            <span>Official Careers Page</span>
                             <ExternalLink size={10} />
                           </a>
                         ) : (
-                          <span style={{ color: C.muted }}>Permitted Public API</span>
+                          <span style={{ color: C.muted }}>Permitted Public ATS API</span>
                         )}
-                        <span style={{ color: s.last_success_at ? C.green : C.muted }}>
-                          {s.last_success_at ? "Scanned recently" : (s.verification_status ? `${s.verification_status} (${s.last_vacancy_count ?? 0})` : "Pending scan")}
+                        <span style={{
+                          color: s.last_success_at ? C.green : (s.verification_status ? C.amber : C.muted),
+                          fontSize: 10,
+                          fontWeight: 600,
+                          padding: "2px 6px",
+                          borderRadius: 4,
+                          backgroundColor: s.last_success_at ? "#22c55e15" : "#eab30815",
+                        }}>
+                          {s.last_success_at ? "Active & Verified" : (s.verification_status ? `${s.verification_status} (${s.last_vacancy_count ?? 0})` : "Pending Scan")}
                         </span>
                       </div>
                     </div>
                   ))}
                 </div>
               </div>
+
+              {/* Add Source Modal */}
+              {showAddSourceModal && (
+                <div style={{ position: "fixed", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: "rgba(0,0,0,0.75)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000, padding: 20 }}>
+                  <div style={{ backgroundColor: "#18181b", border: `1px solid ${C.border}`, borderRadius: 8, maxWidth: 460, width: "100%", padding: 24, display: "flex", flexDirection: "column", gap: 16 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                      <h3 style={{ fontSize: 16, fontWeight: 700, margin: 0 }}>Add New Company ATS Source</h3>
+                      <button onClick={() => setShowAddSourceModal(false)} style={{ background: "none", border: "none", color: C.muted, cursor: "pointer", fontSize: 18 }}>✕</button>
+                    </div>
+                    <p style={{ fontSize: 12, color: C.muted, margin: 0 }}>
+                      Add a new company board to the automated scan directory. Supports Greenhouse, Lever, and Ashby.
+                    </p>
+                    <form onSubmit={handleCreateSource} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                      <div>
+                        <label style={{ fontSize: 12, color: C.muted, display: "block", marginBottom: 4 }}>ATS Platform *</label>
+                        <select
+                          value={newSourceName}
+                          onChange={(e) => setNewSourceName(e.target.value)}
+                          style={{ width: "100%", padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6, fontSize: 13 }}
+                        >
+                          <option value="greenhouse">Greenhouse</option>
+                          <option value="lever">Lever</option>
+                          <option value="ashby">Ashby</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label style={{ fontSize: 12, color: C.muted, display: "block", marginBottom: 4 }}>Board Identifier * (e.g. stripe, replit, scaleai)</label>
+                        <input
+                          type="text"
+                          required
+                          value={newSourceBoard}
+                          onChange={(e) => setNewSourceBoard(e.target.value)}
+                          placeholder="e.g. replit"
+                          style={{ width: "100%", padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6, fontSize: 13 }}
+                        />
+                      </div>
+                      <div>
+                        <label style={{ fontSize: 12, color: C.muted, display: "block", marginBottom: 4 }}>Company Display Name (Optional)</label>
+                        <input
+                          type="text"
+                          value={newSourceCompany}
+                          onChange={(e) => setNewSourceCompany(e.target.value)}
+                          placeholder="e.g. Replit"
+                          style={{ width: "100%", padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6, fontSize: 13 }}
+                        />
+                      </div>
+                      <div>
+                        <label style={{ fontSize: 12, color: C.muted, display: "block", marginBottom: 4 }}>Careers Page URL (Optional)</label>
+                        <input
+                          type="url"
+                          value={newSourceCareers}
+                          onChange={(e) => setNewSourceCareers(e.target.value)}
+                          placeholder="https://company.com/careers"
+                          style={{ width: "100%", padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6, fontSize: 13 }}
+                        />
+                      </div>
+                      <div style={{ display: "flex", justifyContent: "flex-end", gap: 10, marginTop: 12 }}>
+                        <button
+                          type="button"
+                          onClick={() => setShowAddSourceModal(false)}
+                          style={{ padding: "6px 14px", backgroundColor: "#27272a", color: C.text, border: "none", borderRadius: 6, cursor: "pointer", fontSize: 12 }}
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          style={{ padding: "6px 14px", backgroundColor: C.indigo, color: "#fff", border: "none", borderRadius: 6, cursor: "pointer", fontSize: 12, fontWeight: 600 }}
+                        >
+                          Add & Monitor
+                        </button>
+                      </div>
+                    </form>
+                  </div>
+                </div>
+              )}
 
               {/* Secondary Options: Single Board Scan & Manual Job Import */}
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 20 }}>
@@ -1711,10 +1890,15 @@ export default function App() {
                               </span>
                             )}
                           </div>
-                          <div style={{ fontSize: 13, color: C.muted, display: "flex", alignItems: "center", gap: 16 }}>
+                          <div style={{ fontSize: 13, color: C.muted, display: "flex", alignItems: "center", gap: 16, flexWrap: "wrap", marginTop: 4 }}>
                             <span>Company: <strong>{m.company_name}</strong></span>
                             <span>Location: {m.location_text || "unknown"}</span>
                             <span>Stipend: {m.stipend_min ? `₹${m.stipend_min}/mo` : "Unknown / Unspecified"}</span>
+                            {m.source_provider && (
+                              <span style={{ fontSize: 11, padding: "2px 6px", borderRadius: 4, backgroundColor: "#18181b", color: C.muted }}>
+                                Source: {m.source_provider} {m.source_board ? `(${m.source_board})` : ""}
+                              </span>
+                            )}
                           </div>
                         </div>
                         </div>
@@ -1727,7 +1911,59 @@ export default function App() {
                               {m.fit_score.toFixed(1)}%
                             </div>
                           </div>
-                          <div style={{ display: "flex", gap: 6 }}>
+                          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", justifyContent: "flex-end", maxWidth: 440 }}>
+                            {/* View Original Posting */}
+                            {m.original_posting_url ? (
+                              <a
+                                href={m.original_posting_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                style={{
+                                  padding: "6px 10px",
+                                  backgroundColor: "#18181b",
+                                  color: C.indigo,
+                                  border: `1px solid ${C.border}`,
+                                  borderRadius: 6,
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: 4,
+                                  textDecoration: "none",
+                                  fontSize: 12,
+                                  fontWeight: 600,
+                                }}
+                              >
+                                <span>View Original Posting</span>
+                                <ExternalLink size={12} />
+                              </a>
+                            ) : (
+                              <span style={{ fontSize: 11, color: C.muted, alignSelf: "center" }}>Original posting URL unavailable</span>
+                            )}
+
+                            {/* Apply Now */}
+                            {m.apply_url && (
+                              <a
+                                href={m.apply_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                style={{
+                                  padding: "6px 12px",
+                                  backgroundColor: C.indigo,
+                                  color: "#fff",
+                                  borderRadius: 6,
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: 4,
+                                  textDecoration: "none",
+                                  fontSize: 12,
+                                  fontWeight: 600,
+                                }}
+                              >
+                                <span>Apply Now</span>
+                                <ExternalLink size={12} />
+                              </a>
+                            )}
+
+                            {/* Full Job Details */}
                             <button
                               onClick={async () => {
                                 setDetailsLoading(true);
@@ -1741,7 +1977,7 @@ export default function App() {
                                 }
                               }}
                               style={{
-                                padding: "6px 12px",
+                                padding: "6px 10px",
                                 backgroundColor: "#27272a",
                                 color: "#fff",
                                 border: "none",
@@ -1751,19 +1987,48 @@ export default function App() {
                                 fontWeight: 600,
                               }}
                             >
-                              Details
+                              Full Details
                             </button>
+
+                            {/* Prepare Outreach */}
                             <button
-                              onClick={() => handleDecision(m.id, "approved")}
+                              onClick={() => {
+                                setSelectedCompId(null);
+                                setTab("outreach");
+                                setOutreachSelectedJob({
+                                  jobId: m.job_id,
+                                  title: m.job_title,
+                                  company: m.company_name,
+                                  location: m.location_text || "",
+                                  applyUrl: m.apply_url || "",
+                                });
+                              }}
                               style={{
-                                padding: "6px 12px",
-                                backgroundColor: m.candidate_decision === "approved" ? C.green : "#27272a",
-                                color: "#fff",
-                                border: "none",
+                                padding: "6px 10px",
+                                backgroundColor: "#1e1b4b",
+                                color: "#a5b4fc",
+                                border: "1px solid #4338ca",
                                 borderRadius: 6,
                                 cursor: "pointer",
                                 fontSize: 12,
                                 fontWeight: 600,
+                              }}
+                            >
+                              Prepare Outreach
+                            </button>
+
+                            {/* Decision Buttons */}
+                            <button
+                              onClick={() => handleDecision(m.id, "approved")}
+                              style={{
+                                padding: "6px 10px",
+                                backgroundColor: m.candidate_decision === "approved" ? C.green : "#27272a",
+                                color: m.candidate_decision === "approved" ? "#000" : "#fff",
+                                border: "none",
+                                borderRadius: 6,
+                                cursor: "pointer",
+                                fontSize: 12,
+                                fontWeight: 700,
                               }}
                             >
                               Approve for Prep
@@ -1771,7 +2036,7 @@ export default function App() {
                             <button
                               onClick={() => handleDecision(m.id, "rejected")}
                               style={{
-                                padding: "6px 12px",
+                                padding: "6px 10px",
                                 backgroundColor: m.candidate_decision === "rejected" ? C.red : "#27272a",
                                 color: "#fff",
                                 border: "none",
@@ -1783,30 +2048,10 @@ export default function App() {
                             >
                               Reject
                             </button>
-                            {m.apply_url && (
-                              <a
-                                href={m.apply_url}
-                                target="_blank"
-                                rel="noreferrer"
-                                style={{
-                                  padding: "6px 10px",
-                                  backgroundColor: "#27272a",
-                                  color: C.indigo,
-                                  borderRadius: 6,
-                                  display: "flex",
-                                  alignItems: "center",
-                                  gap: 4,
-                                  textDecoration: "none",
-                                  fontSize: 12,
-                                }}
-                              >
-                                <span>Posting</span>
-                                <ExternalLink size={12} />
-                              </a>
-                            )}
                           </div>
                         </div>
                       </div>
+
 
                       {/* Explanation Snippets */}
                       <div style={{ fontSize: 12, color: C.muted, display: "flex", flexDirection: "column", gap: 4, borderTop: `1px solid ${C.border}`, paddingTop: 10 }}>
@@ -2245,6 +2490,24 @@ export default function App() {
 
               {/* Outreach Form */}
               <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 20, display: "flex", flexDirection: "column", gap: 14 }}>
+                {outreachSelectedJob && (
+                  <div style={{ padding: "10px 14px", backgroundColor: "#0284c715", border: "1px solid #0284c740", borderRadius: 6, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                    <div>
+                      <span style={{ fontSize: 11, color: "#38bdf8", fontWeight: 700, textTransform: "uppercase" }}>Target Internship Selected</span>
+                      <div style={{ fontSize: 13, fontWeight: 600, color: C.text }}>
+                        {outreachSelectedJob.title} <span style={{ color: C.muted }}>at</span> {outreachSelectedJob.company}
+                      </div>
+                      <div style={{ fontSize: 11, color: C.muted }}>{outreachSelectedJob.location}</div>
+                    </div>
+                    <button
+                      onClick={() => setOutreachSelectedJob(null)}
+                      style={{ padding: "4px 8px", backgroundColor: "#27272a", color: "#a1a1aa", border: "none", borderRadius: 4, cursor: "pointer", fontSize: 11 }}
+                    >
+                      Clear Job Context
+                    </button>
+                  </div>
+                )}
+
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
                   <div>
                     <label style={{ fontSize: 12, color: C.muted, display: "block", marginBottom: 4 }}>Target Company</label>
@@ -2273,10 +2536,21 @@ export default function App() {
                   </div>
 
                   <div>
-                    <label style={{ fontSize: 12, color: C.muted, display: "block", marginBottom: 4 }}>Verified Hiring Contact</label>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
+                      <label style={{ fontSize: 12, color: C.muted }}>Hiring Contact (Optional for General Inquiries)</label>
+                      {selectedCompId && (
+                        <button
+                          type="button"
+                          onClick={() => setShowAddContactModal(true)}
+                          style={{ background: "none", border: "none", color: "#38bdf8", cursor: "pointer", fontSize: 11, fontWeight: 600, padding: 0 }}
+                        >
+                          + Add Contact
+                        </button>
+                      )}
+                    </div>
                     {contacts.length === 0 ? (
-                      <div style={{ padding: "8px 12px", backgroundColor: "#18181b", border: `1px dashed ${C.border}`, borderRadius: 6, fontSize: 12, color: "#a1a1aa" }}>
-                        No verified hiring contact found. Research company or add a verified contact to generate outreach.
+                      <div style={{ padding: "8px 12px", backgroundColor: "#18181b", border: `1px dashed ${C.border}`, borderRadius: 6, fontSize: 12, color: "#a1a1aa", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                        <span>No specific contact on file. (General Inquiry will be addressed to hiring team)</span>
                       </div>
                     ) : (
                       <select
@@ -2284,6 +2558,7 @@ export default function App() {
                         onChange={(e) => setSelectedContactId(parseInt(e.target.value, 10) || null)}
                         style={{ width: "100%", padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6 }}
                       >
+                        <option value="">General Hiring Team (No specific person)</option>
                         {contacts.map((ct) => (
                           <option key={ct.id} value={ct.id}>
                             {ct.full_name} ({ct.role_title}){ct.opted_out ? " [OPTED OUT]" : ""}
@@ -2338,20 +2613,109 @@ export default function App() {
                       onChange={(e) => setOutreachType(e.target.value as any)}
                       style={{ width: "100%", padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6 }}
                     >
-                      <option value="speculative">Speculative Inquiry</option>
+                      <option value="speculative">General Internship Inquiry</option>
                       <option value="post_application">Follow-up After Application (Requires Tracker item)</option>
                     </select>
                   </div>
                 </div>
 
-                <button
-                  onClick={handleGenerateOutreach}
-                  disabled={!selectedContactId}
-                  style={{ padding: "10px 16px", backgroundColor: selectedContactId ? C.indigo : "#3f3f46", color: "#fff", border: "none", borderRadius: 6, cursor: selectedContactId ? "pointer" : "not-allowed", fontWeight: 600, alignSelf: "flex-start" }}
-                >
-                  Generate Personalized Draft
-                </button>
+                <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
+                  <button
+                    onClick={handleGenerateOutreach}
+                    disabled={!selectedCompId}
+                    style={{ padding: "10px 18px", backgroundColor: selectedCompId ? C.indigo : "#3f3f46", color: "#fff", border: "none", borderRadius: 6, cursor: selectedCompId ? "pointer" : "not-allowed", fontWeight: 600 }}
+                  >
+                    {selectedContactId ? "Generate Personalized Draft" : "Generate General Internship Inquiry"}
+                  </button>
+                  {selectedCompId && !selectedContactId && (
+                    <span style={{ fontSize: 12, color: "#a1a1aa" }}>
+                      No contact chosen — draft will be professionally addressed to {companies.find(c => c.id === selectedCompId)?.name || "the company"} team.
+                    </span>
+                  )}
+                </div>
               </div>
+
+              {/* Add Contact Modal */}
+              {showAddContactModal && (
+                <div style={{ position: "fixed", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: "rgba(0,0,0,0.75)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000, padding: 20 }}>
+                  <div style={{ backgroundColor: "#18181b", border: `1px solid ${C.border}`, borderRadius: 8, maxWidth: 480, width: "100%", padding: 24, display: "flex", flexDirection: "column", gap: 16 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                      <h3 style={{ fontSize: 16, fontWeight: 700, margin: 0 }}>Add Verified Hiring Contact</h3>
+                      <button onClick={() => setShowAddContactModal(false)} style={{ background: "none", border: "none", color: C.muted, cursor: "pointer", fontSize: 18 }}>✕</button>
+                    </div>
+                    <form onSubmit={handleCreateContact} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                      <div>
+                        <label style={{ fontSize: 12, color: C.muted, display: "block", marginBottom: 4 }}>Full Name *</label>
+                        <input
+                          type="text"
+                          required
+                          value={newContactName}
+                          onChange={(e) => setNewContactName(e.target.value)}
+                          placeholder="e.g. Sarah Connor"
+                          style={{ width: "100%", padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6, fontSize: 13 }}
+                        />
+                      </div>
+                      <div>
+                        <label style={{ fontSize: 12, color: C.muted, display: "block", marginBottom: 4 }}>Role Title *</label>
+                        <input
+                          type="text"
+                          required
+                          value={newContactRole}
+                          onChange={(e) => setNewContactRole(e.target.value)}
+                          placeholder="e.g. University Recruiter or Engineering Manager"
+                          style={{ width: "100%", padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6, fontSize: 13 }}
+                        />
+                      </div>
+                      <div>
+                        <label style={{ fontSize: 12, color: C.muted, display: "block", marginBottom: 4 }}>Email (Optional)</label>
+                        <input
+                          type="email"
+                          value={newContactEmail}
+                          onChange={(e) => setNewContactEmail(e.target.value)}
+                          placeholder="sarah@company.com"
+                          style={{ width: "100%", padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6, fontSize: 13 }}
+                        />
+                      </div>
+                      <div>
+                        <label style={{ fontSize: 12, color: C.muted, display: "block", marginBottom: 4 }}>LinkedIn URL (Optional)</label>
+                        <input
+                          type="url"
+                          value={newContactLinkedin}
+                          onChange={(e) => setNewContactLinkedin(e.target.value)}
+                          placeholder="https://linkedin.com/in/username"
+                          style={{ width: "100%", padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6, fontSize: 13 }}
+                        />
+                      </div>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 4 }}>
+                        <input
+                          type="checkbox"
+                          id="verify-check"
+                          checked={newContactVerified}
+                          onChange={(e) => setNewContactVerified(e.target.checked)}
+                        />
+                        <label htmlFor="verify-check" style={{ fontSize: 12, color: C.text, cursor: "pointer" }}>
+                          Mark as verified hiring contact (publicly listed for recruitment)
+                        </label>
+                      </div>
+                      <div style={{ display: "flex", justifyContent: "flex-end", gap: 10, marginTop: 12 }}>
+                        <button
+                          type="button"
+                          onClick={() => setShowAddContactModal(false)}
+                          style={{ padding: "6px 14px", backgroundColor: "#27272a", color: C.text, border: "none", borderRadius: 6, cursor: "pointer", fontSize: 12 }}
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          style={{ padding: "6px 14px", backgroundColor: C.indigo, color: "#fff", border: "none", borderRadius: 6, cursor: "pointer", fontSize: 12, fontWeight: 600 }}
+                        >
+                          Save Contact
+                        </button>
+                      </div>
+                    </form>
+                  </div>
+                </div>
+              )}
 
               {/* Saved Outreach Drafts */}
               <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 20 }}>
@@ -3218,31 +3582,177 @@ export default function App() {
                 </form>
               </div>
 
-              {/* Verified Facts & Skills */}
+              {/* Organized Candidate Digital Resume Presentation */}
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
+                {/* 1. Professional Summary & Contact Card */}
+                <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 20 }}>
+                  <h3 style={{ fontSize: 15, fontWeight: 700, marginBottom: 12, display: "flex", alignItems: "center", gap: 8, color: C.indigo }}>
+                    <User size={16} /> Professional Profile
+                  </h3>
+                  <div style={{ fontSize: 13, lineHeight: 1.6 }}>
+                    <div><strong>Name:</strong> {profile?.display_name || "Unconfigured Candidate"}</div>
+                    <div><strong>Email:</strong> {profile?.contact.email || "None"}</div>
+                    <div><strong>Phone:</strong> {profile?.contact.phone || "None"}</div>
+                    <div><strong>Location:</strong> {profile?.contact.city || "Mumbai"}</div>
+                    <div style={{ marginTop: 8, display: "flex", gap: 10, flexWrap: "wrap" }}>
+                      {profile?.contact.linkedin_url && (
+                        <a href={profile.contact.linkedin_url} target="_blank" rel="noreferrer" style={{ fontSize: 12, color: C.indigo, textDecoration: "underline" }}>
+                          LinkedIn Profile &rarr;
+                        </a>
+                      )}
+                      {profile?.contact.github_url && (
+                        <a href={profile.contact.github_url} target="_blank" rel="noreferrer" style={{ fontSize: 12, color: C.indigo, textDecoration: "underline" }}>
+                          GitHub Repository &rarr;
+                        </a>
+                      )}
+                      {profile?.contact.portfolio_url && (
+                        <a href={profile.contact.portfolio_url} target="_blank" rel="noreferrer" style={{ fontSize: 12, color: C.indigo, textDecoration: "underline" }}>
+                          Portfolio Site &rarr;
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                  {facts.find((f) => f.category === "summary") && (
+                    <div style={{ marginTop: 12, padding: 10, backgroundColor: "#09090b", borderRadius: 6, fontSize: 12, color: C.muted }}>
+                      <strong style={{ color: C.text }}>Summary:</strong> {facts.find((f) => f.category === "summary")?.value}
+                    </div>
+                  )}
+                </div>
+
+                {/* 2. Education Card */}
+                <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 20 }}>
+                  <h3 style={{ fontSize: 15, fontWeight: 700, marginBottom: 12, display: "flex", alignItems: "center", gap: 8, color: C.indigo }}>
+                    <Briefcase size={16} /> Education & Academic Qualifications
+                  </h3>
+                  {facts.filter((f) => f.category === "education").length > 0 ? (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 8, fontSize: 13 }}>
+                      {facts.filter((f) => f.category === "education").map((f) => (
+                        <div key={f.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "8px 12px", backgroundColor: "#09090b", borderRadius: 6 }}>
+                          <div>
+                            <span style={{ fontSize: 11, textTransform: "capitalize", color: C.amber, marginRight: 8, fontWeight: 600 }}>{f.fact_key.replace("_", " ")}:</span>
+                            <span>{f.value}</span>
+                          </div>
+                          <button onClick={async () => { await deleteFact(f.id); await loadAll(); }} style={{ background: "none", border: "none", color: C.red, cursor: "pointer" }}>
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div style={{ fontSize: 13, color: C.muted }}>No education details configured yet. Click "Reconfigure My Profile" to add.</div>
+                  )}
+                </div>
+              </div>
+
+              {/* 3. Categorized Technical Skills */}
               <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 20 }}>
-                <h3 style={{ fontSize: 15, fontWeight: 600, marginBottom: 12 }}>Profile Knowledge Base Facts ({facts.length})</h3>
-                <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 16 }}>
+                <h3 style={{ fontSize: 15, fontWeight: 700, marginBottom: 12, color: C.indigo }}>
+                  Technical Skills & Competencies
+                </h3>
+                {facts.filter((f) => f.category === "technical_skills").length > 0 ? (
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                    {facts.filter((f) => f.category === "technical_skills").map((f) => (
+                      <span
+                        key={f.id}
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 6,
+                          padding: "4px 10px",
+                          backgroundColor: "#18181b",
+                          border: `1px solid ${C.border}`,
+                          borderRadius: 16,
+                          fontSize: 12,
+                          color: C.text,
+                        }}
+                      >
+                        <strong>{f.value}</strong>
+                        <button
+                          onClick={async () => {
+                            await deleteFact(f.id);
+                            await loadAll();
+                          }}
+                          style={{ background: "none", border: "none", color: C.muted, cursor: "pointer", padding: 0, display: "flex", alignItems: "center" }}
+                        >
+                          &times;
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <div style={{ fontSize: 13, color: C.muted }}>No verified technical skills registered yet.</div>
+                )}
+              </div>
+
+              {/* 4. Projects & Professional Experience Grid */}
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
+                {/* Projects Card */}
+                <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 20 }}>
+                  <h3 style={{ fontSize: 15, fontWeight: 700, marginBottom: 12, color: C.indigo }}>
+                    Key Projects ({facts.filter((f) => f.category === "projects").length})
+                  </h3>
+                  {facts.filter((f) => f.category === "projects").length > 0 ? (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                      {facts.filter((f) => f.category === "projects").map((f) => (
+                        <div key={f.id} style={{ padding: 12, backgroundColor: "#09090b", borderRadius: 6, border: `1px solid ${C.border}` }}>
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+                            <strong style={{ fontSize: 13, color: C.amber }}>{f.fact_key.toUpperCase()}</strong>
+                            <button onClick={async () => { await deleteFact(f.id); await loadAll(); }} style={{ background: "none", border: "none", color: C.red, cursor: "pointer" }}>
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
+                          <div style={{ fontSize: 12, color: C.text, lineHeight: 1.5 }}>{f.value}</div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div style={{ fontSize: 13, color: C.muted }}>No projects recorded.</div>
+                  )}
+                </div>
+
+                {/* Experience & Achievements Card */}
+                <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 20 }}>
+                  <h3 style={{ fontSize: 15, fontWeight: 700, marginBottom: 12, color: C.indigo }}>
+                    Experience & Achievements
+                  </h3>
+                  {facts.filter((f) => f.category === "experience" || f.category === "achievements").length > 0 ? (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                      {facts.filter((f) => f.category === "experience" || f.category === "achievements").map((f) => (
+                        <div key={f.id} style={{ padding: 12, backgroundColor: "#09090b", borderRadius: 6, border: `1px solid ${C.border}` }}>
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+                            <span style={{ fontSize: 11, padding: "2px 6px", borderRadius: 4, backgroundColor: "#27272a", color: C.muted }}>
+                              {f.category.toUpperCase()}
+                            </span>
+                            <button onClick={async () => { await deleteFact(f.id); await loadAll(); }} style={{ background: "none", border: "none", color: C.red, cursor: "pointer" }}>
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
+                          <div style={{ fontSize: 12, color: C.text, lineHeight: 1.5 }}>{f.value}</div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div style={{ fontSize: 13, color: C.muted }}>No work experience or achievements recorded.</div>
+                  )}
+                </div>
+              </div>
+
+              {/* Advanced Knowledge Base (Collapsed / Raw Facts) */}
+              <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 20 }}>
+                <h3 style={{ fontSize: 14, fontWeight: 600, marginBottom: 8, color: C.muted }}>Advanced Knowledge Base Records ({facts.length})</h3>
+                <div style={{ display: "flex", flexDirection: "column", gap: 6, maxHeight: 200, overflowY: "auto", padding: 8, backgroundColor: "#09090b", borderRadius: 6 }}>
                   {facts.map((f) => (
-                    <div key={f.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "8px 12px", backgroundColor: "#09090b", borderRadius: 4 }}>
+                    <div key={f.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 12 }}>
                       <div>
-                        <span style={{ fontSize: 11, padding: "2px 6px", borderRadius: 4, backgroundColor: "#27272a", color: C.muted, marginRight: 8 }}>
-                          {f.category.toUpperCase()}
-                        </span>
+                        <span style={{ color: C.muted, marginRight: 6 }}>[{f.category}]</span>
                         <strong>{f.fact_key}:</strong> <span>{f.value}</span>
                       </div>
-                      <button
-                        onClick={async () => {
-                          await deleteFact(f.id);
-                          await loadAll();
-                        }}
-                        style={{ background: "none", border: "none", color: C.red, cursor: "pointer", padding: 4 }}
-                      >
-                        <Trash2 size={14} />
+                      <button onClick={async () => { await deleteFact(f.id); await loadAll(); }} style={{ background: "none", border: "none", color: C.red, cursor: "pointer" }}>
+                        <Trash2 size={12} />
                       </button>
                     </div>
                   ))}
                 </div>
-
                 {/* Add Fact */}
                 <form
                   onSubmit={async (e) => {
@@ -3253,7 +3763,7 @@ export default function App() {
                     setFactVal("");
                     await loadAll();
                   }}
-                  style={{ display: "flex", gap: 10, flexWrap: "wrap" }}
+                  style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 12 }}
                 >
                   <select
                     value={factCat}
@@ -3270,21 +3780,19 @@ export default function App() {
                   </select>
                   <input
                     type="text"
-                    placeholder="Key (e.g. programming_languages, degree)"
+                    placeholder="Fact key / title"
                     value={factKey}
                     onChange={(e) => setFactKey(e.target.value)}
-                    style={{ flex: 1, minWidth: 150, padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6 }}
-                    required
+                    style={{ flex: 1, minWidth: 160, padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6 }}
                   />
                   <input
                     type="text"
-                    placeholder="Value (e.g. Python, TypeScript, React)"
+                    placeholder="Fact value / description"
                     value={factVal}
                     onChange={(e) => setFactVal(e.target.value)}
                     style={{ flex: 2, minWidth: 200, padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6 }}
-                    required
                   />
-                  <button type="submit" style={{ padding: "8px 14px", backgroundColor: C.indigo, color: "#fff", border: "none", borderRadius: 6, cursor: "pointer", fontWeight: 600 }}>
+                  <button type="submit" style={{ padding: "8px 16px", backgroundColor: C.indigo, color: "#fff", border: "none", borderRadius: 6, cursor: "pointer", fontWeight: 600 }}>
                     Add Fact
                   </button>
                 </form>

@@ -65,7 +65,8 @@ class ContactOut(BaseModel):
 class OutreachDraftCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     company_id: int
-    contact_id: int
+    contact_id: int | None = None
+    job_id: int | None = None
     channel: OutreachChannel
     outreach_type: OutreachType = OutreachType.SPECULATIVE
 
@@ -73,7 +74,8 @@ class OutreachDraftCreate(BaseModel):
 class OutreachDraftOut(BaseModel):
     id: int
     company_id: int
-    contact_id: int
+    contact_id: int | None = None
+    job_id: int | None = None
     channel: OutreachChannel
     outreach_type: OutreachType
     subject: str
@@ -81,3 +83,4 @@ class OutreachDraftOut(BaseModel):
     follow_up_count: int
     status: str
     created_at: datetime
+

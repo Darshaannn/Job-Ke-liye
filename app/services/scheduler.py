@@ -122,7 +122,9 @@ def execute_discovery_scan_sync(task_id: int) -> dict:
                             company_name=comp_name,
                             title=item["title"],
                             apply_url=item.get("apply_url", ""),
+                            original_posting_url=item.get("original_posting_url", item.get("apply_url", "")),
                             description_text=item.get("description_text", item["title"]),
+
                             location_text=item.get("location_text", "unknown"),
                             remote_scope="unknown",
                             employment_type=item.get("employment_type", ""),

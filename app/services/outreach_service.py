@@ -249,24 +249,34 @@ def create_outreach_draft(
     from app.core.encryption import EncryptionService, OSKeyringAdapter
 
     company = db.get(Company, payload.company_id)
-    contact = db.get(Contact, payload.contact_id)
-    if company is None or contact is None or contact.company_id != company.id:
-        raise ValueError("Company or contact not found")
+    if company is None:
+        raise ValueError("Company not found")
 
-    if contact.opted_out:
-        raise PermissionError("Contact has opted out; outreach blocked.")
-    if not contact.is_verified_hiring_contact:
-        raise PermissionError("Unverified recipient; explicit hiring contact verification required.")
+    contact = None
+    if payload.contact_id is not None:
+        contact = db.get(Contact, payload.contact_id)
+        if contact is None or contact.company_id != company.id:
+            raise ValueError("Contact not found for this company")
+        if contact.opted_out:
+            raise PermissionError("Contact has opted out; outreach blocked.")
+        if not contact.is_verified_hiring_contact:
+            raise PermissionError("Unverified recipient; explicit hiring contact verification required.")
 
-    # Enforce max 1 active contact per company
-    existing_other = db.scalar(
-        select(OutreachDraft).where(
-            OutreachDraft.company_id == company.id,
-            OutreachDraft.contact_id != contact.id,
+        # Enforce max 1 active contact draft per company if contact specified
+        existing_other = db.scalar(
+            select(OutreachDraft).where(
+                OutreachDraft.company_id == company.id,
+                OutreachDraft.contact_id.is_not(None),
+                OutreachDraft.contact_id != contact.id,
+            )
         )
-    )
-    if existing_other is not None:
-        raise PermissionError("Duplicate company outreach blocked (max 1 contact per company).")
+        if existing_other is not None:
+            raise PermissionError("Duplicate company outreach blocked (max 1 contact per company).")
+
+    # Optional job context
+    target_job = None
+    if payload.job_id is not None:
+        target_job = db.get(Job, payload.job_id)
 
     # Check Tracker status (confirmed ApplicationAttempt or Match status) to prevent false claims of prior application
     has_applied = False
@@ -302,6 +312,10 @@ def create_outreach_draft(
     skills = [v for _, k, v in verified if "skill" in k.lower() or "python" in v.lower()]
     skills_text = ", ".join(skills[:4]) if skills else "software engineering"
 
+    recipient_name = contact.full_name if contact else f"{company.name} Recruiting / Engineering Team"
+    role_ctx = f" ({contact.role_title} at {company.name})" if contact else f" at {company.name}"
+    job_ctx_str = f"\nSpecific Target Internship: {target_job.title}" if target_job else ""
+
     subject = ""
     body_text = ""
 
@@ -314,8 +328,8 @@ def create_outreach_draft(
             facts_block = "\n".join(f"- {k}: {v}" for _, k, v in verified[:6])
             prompt = (
                 f"Draft a personalized {payload.channel.value} message.\n"
-                f"Recipient: {contact.full_name} ({contact.role_title} at {company.name})\n"
-                f"Company Context: {company.description or company.name}\n"
+                f"Recipient: {recipient_name}{role_ctx}\n"
+                f"Company Context: {company.description or company.name}{job_ctx_str}\n"
                 f"Candidate Verified Facts:\n{facts_block}\n"
                 f"Application Status: {'Submitted' if has_applied else 'Not yet submitted / Speculative inquiry'}\n"
                 "Rules:\n"
@@ -347,28 +361,32 @@ def create_outreach_draft(
 
     # Deterministic template fallback
     if not body_text:
+        job_mention = f" for the {target_job.title} role" if target_job else " internship opportunities"
+        greeting = f"Hi {contact.full_name}" if contact else f"Dear {company.name} Team"
+        salutation = f"Dear {contact.full_name}" if contact else f"Dear {company.name} Hiring Team"
+
         if payload.channel == OutreachChannel.LINKEDIN_MANUAL:
             subject = ""
             body_text = (
-                f"Hi {contact.full_name}, I'm a CS student focused on {skills_text}. "
-                f"I really admire {company.name}'s work and would value connecting."
+                f"{greeting}, I'm a student engineer focused on {skills_text}. "
+                f"I really admire {company.name}'s technology and would value the chance to connect regarding potential internships."
             )[:280]
         else:
             if effective_type == OutreachType.POST_APPLICATION and has_applied:
-                subject = f"Application follow-up: Software Internship — {company.name}"
+                subject = f"Application follow-up: {target_job.title if target_job else 'Software Internship'} — {company.name}"
                 body_text = (
-                    f"Dear {contact.full_name},\n\n"
-                    f"I recently applied for an internship position at {company.name}. "
-                    f"With a strong foundation in {skills_text}, I am excited about your team's mission. "
-                    "I wanted to briefly share my enthusiasm and would welcome the opportunity to connect.\n\n"
+                    f"{salutation},\n\n"
+                    f"I recently applied{job_mention} at {company.name}. "
+                    f"With a strong foundation in {skills_text}, I am enthusiastic about your team's engineering mission. "
+                    "I wanted to briefly follow up and express my keen interest in contributing.\n\n"
                     "Best regards,\nCandidate"
                 )
             else:
                 subject = f"Internship Inquiry — {company.name}"
                 body_text = (
-                    f"Dear {contact.full_name},\n\n"
-                    f"I am reaching out regarding potential software/AI internship opportunities at {company.name}. "
-                    f"My background includes coursework and projects in {skills_text}. "
+                    f"{salutation},\n\n"
+                    f"I am reaching out regarding potential software/engineering{job_mention} at {company.name}. "
+                    f"My background includes coursework and hands-on projects in {skills_text}. "
                     "(Note: No formal application has been submitted yet.)\n\n"
                     "Thank you for your time and consideration.\n\n"
                     "Best regards,\nCandidate"
@@ -376,7 +394,8 @@ def create_outreach_draft(
 
     draft = OutreachDraft(
         company_id=company.id,
-        contact_id=contact.id,
+        contact_id=contact.id if contact else None,
+        job_id=target_job.id if target_job else None,
         channel=payload.channel.value,
         outreach_type=effective_type.value,
         subject=subject,
@@ -392,6 +411,7 @@ def create_outreach_draft(
         id=draft.id,
         company_id=draft.company_id,
         contact_id=draft.contact_id,
+        job_id=draft.job_id,
         channel=OutreachChannel(draft.channel),
         outreach_type=OutreachType(draft.outreach_type),
         subject=draft.subject,

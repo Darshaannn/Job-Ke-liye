@@ -384,7 +384,10 @@ def list_matches(
         select(
             JobOccurrence.job_id,
             func.min(JobOccurrence.apply_url).label("apply_url"),
+            func.min(JobOccurrence.original_posting_url).label("original_posting_url"),
+            func.min(JobOccurrence.external_job_id).label("external_job_id"),
             func.min(Source.name).label("source_name"),
+            func.min(Source.board_identifier).label("board_identifier"),
         )
         .outerjoin(Source, JobOccurrence.source_id == Source.id)
         .group_by(JobOccurrence.job_id)
@@ -406,7 +409,15 @@ def list_matches(
 
     # Main paginated query
     stmt = (
-        select(Match, Job, occ_sub.c.apply_url)
+        select(
+            Match,
+            Job,
+            occ_sub.c.apply_url,
+            occ_sub.c.original_posting_url,
+            occ_sub.c.external_job_id,
+            occ_sub.c.source_name,
+            occ_sub.c.board_identifier,
+        )
         .join(Job, Match.job_id == Job.id)
         .outerjoin(occ_sub, occ_sub.c.job_id == Job.id)
         .where(*query_filters)
@@ -425,7 +436,7 @@ def list_matches(
     stmt = stmt.offset((page - 1) * page_size).limit(page_size)
 
     items: list[MatchOut] = []
-    for row, job, apply_url in db.execute(stmt).all():
+    for row, job, apply_url, orig_url, ext_id, src_name, board_id in db.execute(stmt).all():
         items.append(
             MatchOut(
                 id=row.id,
@@ -446,10 +457,16 @@ def list_matches(
                 stipend_currency=job.stipend_currency,
                 stipend_period=job.stipend_period,
                 apply_url=apply_url or "",
+                original_posting_url=orig_url or apply_url or "",
+                source_provider=src_name or "",
+                source_board=board_id or "",
+                external_job_id=ext_id or "",
+                description_text=job.description_text or "",
                 posted_at=job.posted_at,
                 updated_at=row.updated_at,
             )
         )
+
 
     return PaginatedMatchesOut(
         items=items,
@@ -824,6 +841,13 @@ def list_companies(
             careers_url=c.careers_url,
             verification_status=c.verification_status,
             evidence_summary=c.evidence_summary,
+            description=c.description,
+            products_services=c.products_services,
+            industry=c.industry,
+            locations=c.locations,
+            technologies=c.technologies,
+            internship_opportunities=c.internship_opportunities,
+            last_researched_at=c.last_researched_at,
             created_at=c.created_at,
         )
         for c in companies
@@ -910,6 +934,7 @@ def list_outreach_drafts(
             id=d.id,
             company_id=d.company_id,
             contact_id=d.contact_id,
+            job_id=d.job_id,
             channel=outreach_service.OutreachChannel(d.channel),
             outreach_type=outreach_service.OutreachType(d.outreach_type),
             subject=d.subject,
@@ -943,6 +968,7 @@ def update_outreach_draft(
         id=draft.id,
         company_id=draft.company_id,
         contact_id=draft.contact_id,
+        job_id=draft.job_id,
         channel=outreach_service.OutreachChannel(draft.channel),
         outreach_type=outreach_service.OutreachType(draft.outreach_type),
         subject=draft.subject,
@@ -1562,7 +1588,9 @@ def run_discovery_scan(
                     location_text=item["location_text"],
                     description_text=item["description_text"],
                     apply_url=item["apply_url"],
+                    original_posting_url=item.get("original_posting_url", item["apply_url"]),
                 ),
+
             )
             imported += 1
             job_row = db.get(Job, job_out.id)  # type: ignore[assignment]
@@ -1850,13 +1878,26 @@ def get_queue_matches(
         select(
             JobOccurrence.job_id,
             func.min(JobOccurrence.apply_url).label("apply_url"),
+            func.min(JobOccurrence.original_posting_url).label("original_posting_url"),
+            func.min(JobOccurrence.external_job_id).label("external_job_id"),
+            func.min(Source.name).label("source_name"),
+            func.min(Source.board_identifier).label("board_identifier"),
         )
+        .outerjoin(Source, JobOccurrence.source_id == Source.id)
         .group_by(JobOccurrence.job_id)
         .subquery()
     )
 
     stmt = (
-        select(Match, Job, occ_sub.c.apply_url)
+        select(
+            Match,
+            Job,
+            occ_sub.c.apply_url,
+            occ_sub.c.original_posting_url,
+            occ_sub.c.external_job_id,
+            occ_sub.c.source_name,
+            occ_sub.c.board_identifier,
+        )
         .join(Job, Match.job_id == Job.id)
         .outerjoin(occ_sub, occ_sub.c.job_id == Job.id)
         .where(
@@ -1868,7 +1909,7 @@ def get_queue_matches(
     )
 
     items: list[MatchOut] = []
-    for row, job, apply_url in db.execute(stmt).all():
+    for row, job, apply_url, orig_url, ext_id, src_name, board_id in db.execute(stmt).all():
         items.append(
             MatchOut(
                 id=row.id,
@@ -1889,11 +1930,17 @@ def get_queue_matches(
                 stipend_currency=job.stipend_currency,
                 stipend_period=job.stipend_period,
                 apply_url=apply_url or "",
+                original_posting_url=orig_url or apply_url or "",
+                source_provider=src_name or "",
+                source_board=board_id or "",
+                external_job_id=ext_id or "",
+                description_text=job.description_text or "",
                 posted_at=job.posted_at,
                 updated_at=row.updated_at,
             )
         )
     return items
+
 
 
 @api_router.post("/matches/bulk-decision")

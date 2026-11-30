@@ -35,6 +35,7 @@ class JobOccurrence(Base):
     source_id: Mapped[int] = mapped_column(ForeignKey("sources.id", ondelete="CASCADE"), nullable=False)
     external_job_id: Mapped[str] = mapped_column(String(120), nullable=False)
     apply_url: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    original_posting_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, nullable=False
     )

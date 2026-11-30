@@ -83,7 +83,7 @@ def test_docx_resume_parse_and_answer_bank(client: TestClient):
     assert upload.status_code == 200
     data = upload.json()
     assert data["email"] == "synth@example.invalid"
-    assert "python" in data["skills"]
+    assert any("python" == s.lower() for s in data["skills"])
     assert data["github_url"] == "https://github.com/synthstudent"
 
     # Reject non-PDF/DOCX

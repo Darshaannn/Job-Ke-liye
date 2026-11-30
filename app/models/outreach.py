@@ -57,8 +57,11 @@ class OutreachDraft(Base):
     company_id: Mapped[int] = mapped_column(
         ForeignKey("companies.id", ondelete="CASCADE"), nullable=False
     )
-    contact_id: Mapped[int] = mapped_column(
-        ForeignKey("contacts.id", ondelete="CASCADE"), nullable=False
+    contact_id: Mapped[int | None] = mapped_column(
+        ForeignKey("contacts.id", ondelete="CASCADE"), nullable=True
+    )
+    job_id: Mapped[int | None] = mapped_column(
+        ForeignKey("jobs.id", ondelete="SET NULL"), nullable=True
     )
     channel: Mapped[str] = mapped_column(String(32), nullable=False)  # linkedin_manual | email_draft
     outreach_type: Mapped[str] = mapped_column(String(32), nullable=False)  # post_application | speculative
