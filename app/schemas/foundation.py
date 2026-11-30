@@ -129,3 +129,12 @@ class ControlStateOut(BaseModel):
 class ControlToggleIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enabled: bool
+
+
+class ProfileReconfigureRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    display_name: str = Field(min_length=1, max_length=120)
+    contact: ContactInfo
+    facts: list[FactCreate] = Field(default_factory=list)
+    replace_all_facts: bool = True
+

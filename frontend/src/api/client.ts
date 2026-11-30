@@ -852,6 +852,31 @@ export function createAnswerBankEntry(payload: {
   });
 }
 
+export function reconfigureCandidateProfile(payload: {
+  display_name: string;
+  contact: {
+    email: string;
+    phone: string;
+    city: string;
+    linkedin_url?: string;
+    github_url?: string;
+    portfolio_url?: string;
+  };
+  facts: Array<{
+    category: string;
+    fact_key: string;
+    value: string;
+    source: string;
+    status: string;
+  }>;
+  replace_all_facts: boolean;
+}): Promise<ProfileData> {
+  return apiFetch<ProfileData>("/api/v1/profile/reconfigure", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
 export function updateAnswerBankEntry(
   entryId: number,
   payload: Partial<{ category: string; question_pattern: string; answer_text: string }>
@@ -874,10 +899,18 @@ export function fetchGmailStatus(): Promise<{
   account_email: string | null;
   scopes: string[];
   last_synced_at: string | null;
+  has_credentials?: boolean;
   setup_instructions: string | null;
 }> {
   return apiFetch("/api/v1/oauth/gmail/status");
 }
+
+export function startGmailOauth(): Promise<{ auth_url: string; state: string }> {
+  return apiFetch("/api/v1/oauth/gmail/start", {
+    method: "POST",
+  });
+}
+
 
 export function revokeGmailOauth(): Promise<{ status: string }> {
   return apiFetch("/api/v1/oauth/gmail/revoke", {

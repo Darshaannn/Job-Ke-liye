@@ -194,12 +194,10 @@ def evaluate_eligibility(
             if scope == "international_remote_india_eligible" or (is_remote_context and (job.country_eligibility == "Worldwide" or "worldwide" in loc or "anywhere" in loc)):
                 loc_pref_matched = True
 
-        # Bengaluru onsite must NOT match a Mumbai-only preference!
-        if is_other_india and not is_remote_context:
-            if not any(pref in allowed_set for pref in ["all_india_onsite", "pan_india", "remote_india"]):
-                if not (is_mumbai and ("mumbai_onsite" in allowed_set or "mumbai_hybrid" in allowed_set)):
-                    exclusions.append(f"Onsite location '{job.location_text}' does not match candidate's selected city/remote preferences")
-                    loc_pref_matched = False
+        # Enforce location preference match: if none of the allowed criteria matched, exclude the role
+        if not loc_pref_matched:
+            exclusions.append(f"Location '{job.location_text}' does not match candidate's selected allowed location preferences ({', '.join(allowed_locations)})")
+
 
     # Country & Geography gates
     if scope in {"us_only", "eu_only", "ineligible", "north_america_only"}:
@@ -240,7 +238,31 @@ def evaluate_eligibility(
         if min_stipend_inr is not None and monthly < min_stipend_inr:
             exclusions.append(f"Normalized monthly stipend {monthly} INR < {min_stipend_inr} INR")
 
+    # 6. Internship Duration Evaluation
+    if internship_duration and internship_duration.lower() not in {"any", "unknown", ""}:
+        pref_dur_lower = internship_duration.lower().strip()
+        job_dur = (job.internship_duration or "").lower()
+        if job_dur:
+            # If job specifies a duration, check if it conflicts
+            m_job_dur = re.search(r"(\d+)\s*(month|mo)", job_dur)
+            m_pref_dur = re.search(r"(\d+)\s*(month|mo)", pref_dur_lower)
+            if m_job_dur and m_pref_dur:
+                job_months = int(m_job_dur.group(1))
+                pref_months = int(m_pref_dur.group(1))
+                if job_months > pref_months + 3:
+                    exclusions.append(f"Internship duration ({job_months} months) exceeds candidate's preferred duration ({pref_months} months)")
+        else:
+            unknowns.append("Internship duration is not specified in job posting; manual verification required")
+
+    # 7. Joining Availability Evaluation
+    if joining_availability and joining_availability.lower() not in {"any", "immediate", ""}:
+        avail_lower = joining_availability.lower().strip()
+        job_joining = (job.joining_requirements or "").lower()
+        if job_joining and "immediate" in job_joining and "immediate" not in avail_lower:
+            unknowns.append(f"Job requires immediate joining; candidate availability is '{joining_availability}'")
+
     if exclusions:
+
         return EligibilityStatus.EXCLUDED, exclusions, unknowns
     if unknowns:
         return EligibilityStatus.REVIEW, exclusions, unknowns

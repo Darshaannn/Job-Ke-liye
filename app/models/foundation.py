@@ -82,6 +82,20 @@ class Preference(Base):
     profile: Mapped["Profile"] = relationship(back_populates="preferences")
 
 
+class ProfileBackup(Base):
+    __tablename__ = "profile_backups"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    profile_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    display_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    contact_json: Mapped[str] = mapped_column(Text, nullable=False)
+    facts_json: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+
+
 class SystemSetting(Base):
     __tablename__ = "system_settings"
 

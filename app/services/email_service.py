@@ -1,18 +1,37 @@
+import base64
+import hashlib
+import json
+import logging
 import re
+import secrets
+import urllib.parse
 from datetime import UTC, datetime
 from abc import ABC, abstractmethod
+import httpx
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from app.models.email import EmailAttempt, OAuthConnection
+from app.models.email import EmailApproval, EmailAttempt, OAuthConnection
 from app.models.outreach import Contact, OutreachDraft
 from app.services import profile_service
+from app.core.config import get_settings
+
+logger = logging.getLogger("careerpilot.email")
+
+# In-memory PKCE state storage: state -> code_verifier
+_OAUTH_PENDING_STATES: dict[str, str] = {}
 
 
 class EmailSendRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     draft_id: int
     idempotency_key: str = Field(min_length=8, max_length=64)
+    approval_nonce: str | None = Field(default=None, max_length=64)
+
+
+class EmailApprovalRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    draft_id: int
 
 
 class EmailSendResult(BaseModel):
@@ -98,16 +117,19 @@ def get_gmail_status(db: Session) -> dict[str, object]:
         .where(OAuthConnection.provider == "gmail", OAuthConnection.revoked == False)
         .order_by(OAuthConnection.id.desc())
     )
+    settings = get_settings()
+    has_creds = bool(settings.gmail_client_id and settings.gmail_client_secret)
     if not conn or not conn.encrypted_tokens:
         return {
             "connected": False,
-            "status": "awaiting_configuration",
+            "status": "awaiting_configuration" if not has_creds else "configured_ready_to_connect",
             "account_email": None,
             "scopes": [],
             "last_synced_at": None,
+            "has_credentials": has_creds,
             "setup_instructions": (
                 "To connect Gmail: 1. Create a Google Cloud Project with the Gmail API enabled. "
-                "2. Configure an OAuth consent screen (Internal or Desktop app). "
+                "2. Configure an OAuth consent screen (Desktop or Web application). "
                 "3. Set GMAIL_CLIENT_ID and GMAIL_CLIENT_SECRET in backend .env. "
                 "4. Click 'Connect Gmail' in Settings to authorize via local loopback."
             ),
@@ -118,8 +140,109 @@ def get_gmail_status(db: Session) -> dict[str, object]:
         "account_email": conn.account_email,
         "scopes": conn.scopes.split(",") if conn.scopes else [],
         "last_synced_at": conn.last_synced_at.isoformat() if conn.last_synced_at else None,
+        "has_credentials": has_creds,
         "setup_instructions": None,
     }
+
+
+def initiate_gmail_oauth(db: Session) -> dict[str, str]:
+    """Generates Google OAuth 2.0 authorization URL with PKCE (RFC 7636)."""
+    settings = get_settings()
+    client_id = settings.gmail_client_id
+    if not client_id or not settings.gmail_client_secret:
+        raise ValueError("GMAIL_CLIENT_ID or GMAIL_CLIENT_SECRET not configured in .env")
+
+    # Generate PKCE verifier and challenge
+    code_verifier = secrets.token_urlsafe(64)
+    code_challenge = (
+        base64.urlsafe_b64encode(hashlib.sha256(code_verifier.encode("ascii")).digest())
+        .decode("ascii")
+        .rstrip("=")
+    )
+    state = secrets.token_urlsafe(32)
+    _OAUTH_PENDING_STATES[state] = code_verifier
+
+    # Use least-privilege scopes: read-only for alert sync, send only when approved
+    scopes = [
+        "https://www.googleapis.com/auth/gmail.readonly",
+        "https://www.googleapis.com/auth/userinfo.email",
+    ]
+    params = {
+        "client_id": client_id,
+        "redirect_uri": settings.gmail_redirect_uri,
+        "response_type": "code",
+        "scope": " ".join(scopes),
+        "state": state,
+        "code_challenge": code_challenge,
+        "code_challenge_method": "S256",
+        "access_type": "offline",
+        "prompt": "consent",
+    }
+    auth_url = f"https://accounts.google.com/o/oauth2/v2/auth?{urllib.parse.urlencode(params)}"
+    return {"auth_url": auth_url, "state": state}
+
+
+def exchange_gmail_code(db: Session, code: str, state: str) -> dict[str, object]:
+    """Exchanges OAuth authorization code for access and refresh tokens using PKCE."""
+    code_verifier = _OAUTH_PENDING_STATES.pop(state, None)
+    if not code_verifier:
+        raise PermissionError("Invalid or expired OAuth state parameter")
+
+    settings = get_settings()
+    token_url = "https://oauth2.googleapis.com/token"
+    data = {
+        "client_id": settings.gmail_client_id,
+        "client_secret": settings.gmail_client_secret,
+        "code": code,
+        "code_verifier": code_verifier,
+        "grant_type": "authorization_code",
+        "redirect_uri": settings.gmail_redirect_uri,
+    }
+
+    with httpx.Client(timeout=10.0) as client:
+        resp = client.post(token_url, data=data)
+        if resp.status_code != 200:
+            raise RuntimeError(f"Google token exchange failed ({resp.status_code}): {resp.text[:200]}")
+        token_data = resp.json()
+
+    access_token = token_data.get("access_token")
+    refresh_token = token_data.get("refresh_token")
+    scope_str = token_data.get("scope", "")
+
+    # Retrieve user email
+    user_email = "authorized_user@gmail.com"
+    if access_token:
+        with httpx.Client(timeout=10.0) as client:
+            user_resp = client.get(
+                "https://www.googleapis.com/oauth2/v2/userinfo",
+                headers={"Authorization": f"Bearer {access_token}"},
+            )
+            if user_resp.status_code == 200:
+                user_email = user_resp.json().get("email", user_email)
+
+    # Save OAuth connection
+    token_json = json.dumps({"access_token": access_token, "refresh_token": refresh_token})
+    conn = db.scalar(select(OAuthConnection).where(OAuthConnection.provider == "gmail"))
+    if conn is None:
+        conn = OAuthConnection(
+            provider="gmail",
+            account_email=user_email,
+            scopes=scope_str,
+            encrypted_tokens=token_json,
+            revoked=False,
+        )
+        db.add(conn)
+    else:
+        conn.account_email = user_email
+        conn.scopes = scope_str
+        conn.encrypted_tokens = token_json
+        conn.revoked = False
+        conn.updated_at = datetime.now(UTC)
+
+    profile_service.record_audit(db, "OAUTH_CONNECTED", f"Connected Gmail account {user_email}")
+    db.flush()
+    return {"status": "connected", "account_email": user_email}
+
 
 
 def parse_job_alert_email(subject: str, body: str, sender: str = "") -> dict[str, object] | None:
@@ -168,36 +291,99 @@ def parse_job_alert_email(subject: str, body: str, sender: str = "") -> dict[str
     if not title:
         return None
 
-    # Location extraction
+    # Location and remote extraction
     loc: str = "unknown"
-    for candidate_loc in ["mumbai", "navi mumbai", "thane", "pune", "bengaluru", "bangalore", "delhi", "hyderabad", "remote india", "remote"]:
+    is_explicit_india_remote = bool(
+        re.search(r"\b(remote\s*in\s*india|remote,\s*india|india\s*remote|work from home\s*india)\b", lower)
+    )
+    for candidate_loc in ["mumbai", "navi mumbai", "thane", "pune", "bengaluru", "bangalore", "delhi", "hyderabad", "gurugram", "noida", "chennai"]:
         if re.search(rf"\b{candidate_loc}\b", lower):
             loc = candidate_loc.title()
             break
+
+    if is_explicit_india_remote:
+        loc = "Remote India"
+        remote_scope = "remote_india"
+    elif "remote" in lower:
+        remote_scope = "unknown"  # Generic remote requires explicit verification of India eligibility
+    else:
+        remote_scope = "unknown"
 
     # Extract apply URL from email body
     url_match = re.search(r"https?://[^\s<>\"']+(?:job|apply|internship|view)[^\s<>\"']*", body, re.I)
     apply_url = url_match.group(0) if url_match else None
 
-    # Stipend extraction
+    # Stipend and compensation period extraction
     stipend_min: int | None = None
+    stipend_period = "unknown"
     stipend_match = re.search(r"(?:₹|rs\.?|inr)\s*([\d,]+)(?:\s*(?:-|to)\s*([\d,]+))?", text, re.I)
     if stipend_match:
         try:
             stipend_min = int(stipend_match.group(1).replace(",", ""))
+            if re.search(r"\b(per month|monthly|/mo|/month|pm)\b", text, re.I):
+                stipend_period = "monthly"
+            elif re.search(r"\b(per year|annually|/yr|/year|pa|lpa)\b", text, re.I):
+                stipend_period = "yearly"
+            elif re.search(r"\b(per hour|hourly|/hr|/hour)\b", text, re.I):
+                stipend_period = "hourly"
+            else:
+                stipend_period = "unknown"
         except Exception:
             pass
 
     return {
         "provider": provider,
         "title": title[:120],
-        "company": (company or "Technology Startup")[:120],
+        "company": company[:120] if company else "Unknown Employer",
         "location": loc,
-        "remote_scope": "remote_india" if "remote" in loc.lower() else "unknown",
+        "remote_scope": remote_scope,
         "stipend_min": stipend_min,
+        "stipend_period": stipend_period,
         "apply_url": apply_url,
-        "employment_type": "internship" if any(w in lower for w in ["intern", "internship", "trainee"]) else "full_time",
-        "description": body[:2000],
+        "employment_type": "internship" if any(w in lower for w in ["intern", "internship", "trainee", "fellowship"]) else "unknown",
+        "description": body[:4000],
+    }
+
+
+
+def create_email_approval(db: Session, draft_id: int) -> dict[str, object]:
+    """Generates an atomic, single-use, recipient-bound approval for an outreach email."""
+    from datetime import timedelta
+    draft = db.get(OutreachDraft, draft_id)
+    if draft is None:
+        raise ValueError("Outreach draft not found")
+    contact = db.get(Contact, draft.contact_id)
+    if contact is None or not contact.email:
+        raise ValueError("Contact email missing")
+    if contact.opted_out or not contact.is_verified_hiring_contact:
+        raise PermissionError("Contact is unverified or has opted out.")
+
+    from app.models.foundation import Profile
+    profile = db.scalar(select(Profile).where(Profile.owner_id == "local_user"))
+    revision = profile.revision if profile else 1
+    body_hash = hashlib.sha256(draft.body_text.encode("utf-8")).hexdigest()
+    nonce = secrets.token_hex(16)
+    expires_at = datetime.now(UTC) + timedelta(minutes=15)
+
+    approval = EmailApproval(
+        draft_id=draft.id,
+        recipient_email=contact.email,
+        subject=draft.subject,
+        body_hash=body_hash,
+        candidate_revision=revision,
+        nonce=nonce,
+        expires_at=expires_at,
+        consumed=False,
+    )
+
+    db.add(approval)
+    profile_service.record_audit(db, "EMAIL_APPROVED", f"Generated approval for draft_id={draft.id}")
+    db.flush()
+    return {
+        "approval_id": approval.id,
+        "nonce": nonce,
+        "recipient": contact.email,
+        "expires_at": expires_at.isoformat(),
     }
 
 
@@ -206,6 +392,7 @@ def send_outreach_email(
     req: EmailSendRequest,
     transport: EmailTransport,
 ) -> EmailSendResult:
+
     controls = profile_service.get_controls(db)
     if controls.outbound_kill_switch:
         raise PermissionError("Outbound kill switch is active; email sending blocked.")
@@ -225,7 +412,35 @@ def send_outreach_email(
     if contact.opted_out or not contact.is_verified_hiring_contact:
         raise PermissionError("Contact opted out or unverified.")
 
+    from app.models.foundation import Profile
+    profile = db.scalar(select(Profile).where(Profile.owner_id == "local_user"))
+    if not profile or profile.is_synthetic:
+        raise PermissionError("Outreach email blocked: candidate profile is unconfigured or synthetic.")
+    cand_revision = profile.revision
+
+    # Require explicit, unconsumed approval bound to this draft and recipient
+    if not controls.dry_run:
+        if not req.approval_nonce:
+            raise PermissionError("Outreach email sending requires user approval nonce.")
+        approval = db.scalar(
+            select(EmailApproval).where(
+                EmailApproval.nonce == req.approval_nonce,
+                EmailApproval.draft_id == draft.id,
+                EmailApproval.consumed == False,
+            )
+        )
+        if not approval:
+            raise PermissionError("Approval nonce is invalid or already consumed.")
+        if approval.expires_at < datetime.now(UTC):
+            raise PermissionError("Approval nonce has expired.")
+        if approval.candidate_revision != cand_revision:
+            raise PermissionError("Candidate profile changed after approval was granted.")
+        # Mark consumed atomically
+        approval.consumed = True
+
+
     if controls.dry_run:
+
         attempt = EmailAttempt(
             draft_id=draft.id,
             idempotency_key=req.idempotency_key,

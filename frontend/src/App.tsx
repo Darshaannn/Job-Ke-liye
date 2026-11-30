@@ -107,6 +107,8 @@ import {
   updateAiSettings,
   fetchGmailStatus,
   revokeGmailOauth,
+  startGmailOauth,
+  reconfigureCandidateProfile,
   ResumeVersionData,
   AnswerBankItem,
   AiSettingsData,
@@ -207,7 +209,20 @@ export default function App() {
   const [factCat, setFactCat] = useState("technical_skills");
   const [factKey, setFactKey] = useState("");
   const [factVal, setFactVal] = useState("");
+  const [isEditingProfile, setIsEditingProfile] = useState(false);
   const [reconfigureOpen, setReconfigureOpen] = useState(false);
+  const [reconfigStep, setReconfigStep] = useState<number>(1);
+  const [reconfigName, setReconfigName] = useState("");
+  const [reconfigEmail, setReconfigEmail] = useState("");
+  const [reconfigPhone, setReconfigPhone] = useState("");
+  const [reconfigCity, setReconfigCity] = useState("Mumbai");
+  const [reconfigLinkedIn, setReconfigLinkedIn] = useState("");
+  const [reconfigGitHub, setReconfigGitHub] = useState("");
+  const [reconfigPortfolio, setReconfigPortfolio] = useState("");
+  const [reconfigAvailability, setReconfigAvailability] = useState("Immediate");
+  const [reconfigFacts, setReconfigFacts] = useState<Array<{ id: string; category: string; fact_key: string; value: string; selected: boolean }>>([]);
+  const [reconfigParsedFile, setReconfigParsedFile] = useState<string | null>(null);
+  const [reconfigSubmitting, setReconfigSubmitting] = useState(false);
   const [resumeVersions, setResumeVersions] = useState<ResumeVersionData[]>([]);
   const [answerBankEntries, setAnswerBankEntries] = useState<AnswerBankItem[]>([]);
   const [newAnswerCategory, setNewAnswerCategory] = useState("general");
@@ -358,13 +373,15 @@ export default function App() {
       setInboxCounts(mRes.counts);
       setProfile(p);
       setFacts(f);
-      setProfName(p.display_name);
-      setProfEmail(p.contact.email);
-      setProfPhone(p.contact.phone || "");
-      setProfCity(p.contact.city);
-      setProfLinkedIn(p.contact.linkedin_url || "");
-      setProfGitHub(p.contact.github_url || "");
-      setProfPortfolio(p.contact.portfolio_url || "");
+      if (!isEditingProfile && !reconfigureOpen) {
+        setProfName(p.display_name);
+        setProfEmail(p.contact.email);
+        setProfPhone(p.contact.phone || "");
+        setProfCity(p.contact.city);
+        setProfLinkedIn(p.contact.linkedin_url || "");
+        setProfGitHub(p.contact.github_url || "");
+        setProfPortfolio(p.contact.portfolio_url || "");
+      }
       setAnalytics(a);
       setPrefs(pr);
       setSources(src);
@@ -2602,9 +2619,26 @@ export default function App() {
                 <div style={{ display: "flex", gap: 10 }}>
                   <button
                     onClick={() => {
-                      if (confirm("Reconfigure Profile: This will allow you to replace incorrect details, upload a fresh resume, and verify facts. Proceed?")) {
-                        setProfMsg("Ready to reconfigure. Upload your resume or edit personal information below.");
-                      }
+                      setReconfigStep(1);
+                      setReconfigName(profName && profName !== "Unconfigured Candidate" ? profName : "");
+                      setReconfigEmail(profEmail && !profEmail.includes("example") ? profEmail : "");
+                      setReconfigPhone(profPhone);
+                      setReconfigCity(profCity || "Mumbai");
+                      setReconfigLinkedIn(profLinkedIn);
+                      setReconfigGitHub(profGitHub);
+                      setReconfigPortfolio(profPortfolio);
+                      setReconfigAvailability("Immediate");
+                      setReconfigFacts(
+                        facts.map((f, i) => ({
+                          id: `existing-${f.id || i}`,
+                          category: f.category,
+                          fact_key: f.fact_key,
+                          value: f.value,
+                          selected: true,
+                        }))
+                      );
+                      setReconfigureOpen(true);
+                      setIsEditingProfile(true);
                     }}
                     style={{
                       padding: "8px 16px",
@@ -2622,6 +2656,384 @@ export default function App() {
                 </div>
                 {profMsg && <div style={{ width: "100%", marginTop: 10, fontSize: 13, color: C.green }}>{profMsg}</div>}
               </div>
+
+              {/* Multi-Step Reconfiguration Modal */}
+              {reconfigureOpen && (
+                <div style={{ backgroundColor: "#0e0e11", border: `2px solid ${C.amber}`, borderRadius: 8, padding: 24, display: "flex", flexDirection: "column", gap: 18 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderBottom: `1px solid ${C.border}`, paddingBottom: 12 }}>
+                    <div>
+                      <h3 style={{ fontSize: 16, fontWeight: 700, margin: 0, color: C.amber }}>
+                        Candidate Profile Reconfiguration — Step {reconfigStep} of 4
+                      </h3>
+                      <p style={{ margin: "4px 0 0 0", fontSize: 12, color: C.muted }}>
+                        {reconfigStep === 1 && "Step 1: Review current profile and identify unverified/synthetic data."}
+                        {reconfigStep === 2 && "Step 2: Upload fresh PDF / DOCX resume for local text and fact extraction."}
+                        {reconfigStep === 3 && "Step 3: Review, edit, select, or reject extracted candidate facts."}
+                        {reconfigStep === 4 && "Step 4: Preview diff, verify details, and commit transactional replacement."}
+                      </p>
+                    </div>
+                    <button
+                      onClick={() => {
+                        setReconfigureOpen(false);
+                        setIsEditingProfile(false);
+                      }}
+                      style={{ background: "none", border: "none", color: C.muted, cursor: "pointer", fontSize: 18 }}
+                    >
+                      &times;
+                    </button>
+                  </div>
+
+                  {/* Step 1: Review Current Data */}
+                  {reconfigStep === 1 && (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                      <div style={{ padding: 12, backgroundColor: "#18181b", borderRadius: 6, fontSize: 13 }}>
+                        <div style={{ fontWeight: 600, marginBottom: 6 }}>Current Database Record Status:</div>
+                        <div style={{ color: profile?.is_synthetic ? C.amber : C.green, marginBottom: 4 }}>
+                          &bull; Synthetic / Placeholder Flag: {profile?.is_synthetic ? "TRUE (Requires Configuration)" : "FALSE (Verified)"}
+                        </div>
+                        <div style={{ color: C.muted }}>&bull; Current Name: {profile?.display_name}</div>
+                        <div style={{ color: C.muted }}>&bull; Current Email: {profile?.contact.email}</div>
+                        <div style={{ color: C.muted }}>&bull; Stored Facts Count: {facts.length}</div>
+                      </div>
+                      <p style={{ fontSize: 13, color: C.text, margin: 0 }}>
+                        Reconfiguring your profile creates a protected snapshot backup and safely updates your personal details, verified technical skills, education, projects, and social links.
+                      </p>
+                      <div style={{ display: "flex", justifyContent: "flex-end", gap: 10 }}>
+                        <button
+                          onClick={() => setReconfigStep(2)}
+                          style={{ padding: "8px 16px", backgroundColor: C.indigo, color: "#fff", border: "none", borderRadius: 6, cursor: "pointer", fontWeight: 600, fontSize: 13 }}
+                        >
+                          Next: Upload Real Resume &rarr;
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Step 2: Upload Resume */}
+                  {reconfigStep === 2 && (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                      <p style={{ fontSize: 13, color: C.muted, margin: 0 }}>
+                        Select your PDF or DOCX resume. CareerPilot will parse your information completely locally on your computer. Extracted facts are placed into a temporary review form before anything is saved.
+                      </p>
+                      <div style={{ padding: 16, border: `2px dashed ${C.border}`, borderRadius: 6, textAlign: "center" }}>
+                        <input
+                          type="file"
+                          accept=".pdf,.docx"
+                          onChange={async (e) => {
+                            const file = e.target.files?.[0];
+                            if (!file) return;
+                            setReconfigSubmitting(true);
+                            try {
+                              const uploaded = await uploadResumeVersion(file, file.name);
+                              const parsed = await parseResumeFile(file);
+                              setReconfigParsedFile(uploaded.filename);
+                              if (parsed.candidate_name) setReconfigName(parsed.candidate_name);
+                              if (parsed.email) setReconfigEmail(parsed.email);
+                              if (parsed.phone) setReconfigPhone(parsed.phone);
+                              if (parsed.city) setReconfigCity(parsed.city);
+                              if (parsed.linkedin_url) setReconfigLinkedIn(parsed.linkedin_url);
+                              if (parsed.github_url) setReconfigGitHub(parsed.github_url);
+                              if (parsed.portfolio_url) setReconfigPortfolio(parsed.portfolio_url);
+                              
+                              const newFacts = parsed.facts.map((f, i) => ({
+                                id: `extracted-${Date.now()}-${i}`,
+                                category: f.category,
+                                fact_key: f.fact_key,
+                                value: f.value,
+                                selected: true,
+                              }));
+                              setReconfigFacts(newFacts);
+                              setReconfigStep(3);
+                            } catch (err) {
+                              alert("Resume parsing failed: " + (err instanceof Error ? err.message : String(err)));
+                            } finally {
+                              setReconfigSubmitting(false);
+                            }
+                          }}
+                          style={{ fontSize: 13, color: C.text }}
+                        />
+                        {reconfigSubmitting && <div style={{ marginTop: 8, fontSize: 12, color: C.amber }}>Extracting resume facts locally...</div>}
+                      </div>
+                      <div style={{ display: "flex", justifyContent: "space-between" }}>
+                        <button
+                          onClick={() => setReconfigStep(1)}
+                          style={{ padding: "6px 14px", backgroundColor: "#27272a", color: C.text, border: "none", borderRadius: 6, cursor: "pointer", fontSize: 13 }}
+                        >
+                          &larr; Back
+                        </button>
+                        <button
+                          onClick={() => setReconfigStep(3)}
+                          style={{ padding: "8px 16px", backgroundColor: C.indigo, color: "#fff", border: "none", borderRadius: 6, cursor: "pointer", fontWeight: 600, fontSize: 13 }}
+                        >
+                          Skip to Manual Entry &rarr;
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Step 3: Review and Edit Extracted Information */}
+                  {reconfigStep === 3 && (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+                      <div style={{ fontSize: 13, fontWeight: 600, color: C.amber }}>Personal & Contact Details:</div>
+                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+                        <div>
+                          <label style={{ fontSize: 11, color: C.muted, display: "block", marginBottom: 4 }}>Full Name</label>
+                          <input
+                            type="text"
+                            value={reconfigName}
+                            onChange={(e) => setReconfigName(e.target.value)}
+                            placeholder="e.g. John Doe"
+                            style={{ width: "100%", padding: "8px 12px", backgroundColor: "#18181b", border: `1px solid ${C.border}`, borderRadius: 6, color: C.text, fontSize: 13 }}
+                          />
+                        </div>
+                        <div>
+                          <label style={{ fontSize: 11, color: C.muted, display: "block", marginBottom: 4 }}>Email</label>
+                          <input
+                            type="email"
+                            value={reconfigEmail}
+                            onChange={(e) => setReconfigEmail(e.target.value)}
+                            placeholder="e.g. candidate@domain.com"
+                            style={{ width: "100%", padding: "8px 12px", backgroundColor: "#18181b", border: `1px solid ${C.border}`, borderRadius: 6, color: C.text, fontSize: 13 }}
+                          />
+                        </div>
+                        <div>
+                          <label style={{ fontSize: 11, color: C.muted, display: "block", marginBottom: 4 }}>Phone</label>
+                          <input
+                            type="text"
+                            value={reconfigPhone}
+                            onChange={(e) => setReconfigPhone(e.target.value)}
+                            placeholder="e.g. +91 9876543210"
+                            style={{ width: "100%", padding: "8px 12px", backgroundColor: "#18181b", border: `1px solid ${C.border}`, borderRadius: 6, color: C.text, fontSize: 13 }}
+                          />
+                        </div>
+                        <div>
+                          <label style={{ fontSize: 11, color: C.muted, display: "block", marginBottom: 4 }}>City / Location</label>
+                          <input
+                            type="text"
+                            value={reconfigCity}
+                            onChange={(e) => setReconfigCity(e.target.value)}
+                            placeholder="e.g. Mumbai"
+                            style={{ width: "100%", padding: "8px 12px", backgroundColor: "#18181b", border: `1px solid ${C.border}`, borderRadius: 6, color: C.text, fontSize: 13 }}
+                          />
+                        </div>
+                        <div>
+                          <label style={{ fontSize: 11, color: C.muted, display: "block", marginBottom: 4 }}>LinkedIn URL</label>
+                          <input
+                            type="text"
+                            value={reconfigLinkedIn}
+                            onChange={(e) => setReconfigLinkedIn(e.target.value)}
+                            placeholder="https://linkedin.com/in/..."
+                            style={{ width: "100%", padding: "8px 12px", backgroundColor: "#18181b", border: `1px solid ${C.border}`, borderRadius: 6, color: C.text, fontSize: 13 }}
+                          />
+                        </div>
+                        <div>
+                          <label style={{ fontSize: 11, color: C.muted, display: "block", marginBottom: 4 }}>GitHub URL</label>
+                          <input
+                            type="text"
+                            value={reconfigGitHub}
+                            onChange={(e) => setReconfigGitHub(e.target.value)}
+                            placeholder="https://github.com/..."
+                            style={{ width: "100%", padding: "8px 12px", backgroundColor: "#18181b", border: `1px solid ${C.border}`, borderRadius: 6, color: C.text, fontSize: 13 }}
+                          />
+                        </div>
+                      </div>
+
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 10 }}>
+                        <div style={{ fontSize: 13, fontWeight: 600, color: C.amber }}>
+                          Extracted Candidate Facts ({reconfigFacts.filter((f) => f.selected).length} selected):
+                        </div>
+                        <button
+                          onClick={() => {
+                            setReconfigFacts([
+                              ...reconfigFacts,
+                              {
+                                id: `custom-${Date.now()}`,
+                                category: "technical_skills",
+                                fact_key: "skill",
+                                value: "",
+                                selected: true,
+                              },
+                            ]);
+                          }}
+                          style={{ padding: "4px 10px", backgroundColor: "#27272a", color: C.text, border: "none", borderRadius: 4, cursor: "pointer", fontSize: 11 }}
+                        >
+                          + Add Fact Manually
+                        </button>
+                      </div>
+
+                      <div style={{ maxHeight: 260, overflowY: "auto", display: "flex", flexDirection: "column", gap: 8, padding: 6, backgroundColor: "#18181b", borderRadius: 6 }}>
+                        {reconfigFacts.length === 0 ? (
+                          <div style={{ padding: 12, color: C.muted, fontSize: 12, textAlign: "center" }}>No facts extracted. Click "+ Add Fact Manually" to enter your skills and qualifications.</div>
+                        ) : (
+                          reconfigFacts.map((f, idx) => (
+                            <div key={f.id} style={{ display: "flex", gap: 8, alignItems: "center", backgroundColor: "#09090b", padding: "8px 10px", borderRadius: 4, border: `1px solid ${f.selected ? C.indigo : C.border}` }}>
+                              <input
+                                type="checkbox"
+                                checked={f.selected}
+                                onChange={(e) => {
+                                  const updated = [...reconfigFacts];
+                                  updated[idx].selected = e.target.checked;
+                                  setReconfigFacts(updated);
+                                }}
+                              />
+                              <select
+                                value={f.category}
+                                onChange={(e) => {
+                                  const updated = [...reconfigFacts];
+                                  updated[idx].category = e.target.value;
+                                  setReconfigFacts(updated);
+                                }}
+                                style={{ padding: "4px 8px", backgroundColor: "#18181b", border: `1px solid ${C.border}`, borderRadius: 4, color: C.text, fontSize: 12 }}
+                              >
+                                <option value="education">Education</option>
+                                <option value="technical_skills">Technical Skills</option>
+                                <option value="experience">Experience</option>
+                                <option value="projects">Projects</option>
+                                <option value="achievements">Achievements</option>
+                              </select>
+                              <input
+                                type="text"
+                                value={f.fact_key}
+                                onChange={(e) => {
+                                  const updated = [...reconfigFacts];
+                                  updated[idx].fact_key = e.target.value;
+                                  setReconfigFacts(updated);
+                                }}
+                                placeholder="Key / Title"
+                                style={{ width: 120, padding: "4px 8px", backgroundColor: "#18181b", border: `1px solid ${C.border}`, borderRadius: 4, color: C.text, fontSize: 12 }}
+                              >
+                              </input>
+                              <input
+                                type="text"
+                                value={f.value}
+                                onChange={(e) => {
+                                  const updated = [...reconfigFacts];
+                                  updated[idx].value = e.target.value;
+                                  setReconfigFacts(updated);
+                                }}
+                                placeholder="Value / Description"
+                                style={{ flex: 1, padding: "4px 8px", backgroundColor: "#18181b", border: `1px solid ${C.border}`, borderRadius: 4, color: C.text, fontSize: 12 }}
+                              />
+                              <button
+                                onClick={() => {
+                                  setReconfigFacts(reconfigFacts.filter((_, i) => i !== idx));
+                                }}
+                                style={{ background: "none", border: "none", color: C.red, cursor: "pointer", fontSize: 14 }}
+                              >
+                                &times;
+                              </button>
+                            </div>
+                          ))
+                        )}
+                      </div>
+
+                      <div style={{ display: "flex", justifyContent: "space-between" }}>
+                        <button
+                          onClick={() => setReconfigStep(2)}
+                          style={{ padding: "6px 14px", backgroundColor: "#27272a", color: C.text, border: "none", borderRadius: 6, cursor: "pointer", fontSize: 13 }}
+                        >
+                          &larr; Back
+                        </button>
+                        <button
+                          onClick={() => {
+                            if (!reconfigName.trim()) return alert("Please enter candidate name.");
+                            if (!reconfigEmail.trim()) return alert("Please enter candidate email.");
+                            setReconfigStep(4);
+                          }}
+                          style={{ padding: "8px 16px", backgroundColor: C.indigo, color: "#fff", border: "none", borderRadius: 6, cursor: "pointer", fontWeight: 600, fontSize: 13 }}
+                        >
+                          Next: Review & Confirm &rarr;
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Step 4: Preview Diff & Confirm Transactional Replacement */}
+                  {reconfigStep === 4 && (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                      <div style={{ padding: 12, backgroundColor: "#18181b", borderRadius: 6, fontSize: 13 }}>
+                        <div style={{ fontWeight: 600, color: C.amber, marginBottom: 8 }}>Profile Reconfiguration Summary:</div>
+                        <div>&bull; <strong>Name:</strong> {reconfigName}</div>
+                        <div>&bull; <strong>Email:</strong> {reconfigEmail}</div>
+                        <div>&bull; <strong>Location:</strong> {reconfigCity}</div>
+                        <div>&bull; <strong>LinkedIn:</strong> {reconfigLinkedIn || "(none)"}</div>
+                        <div>&bull; <strong>GitHub:</strong> {reconfigGitHub || "(none)"}</div>
+                        <div>&bull; <strong>Facts to save:</strong> {reconfigFacts.filter((f) => f.selected && f.value.trim()).length} verified facts</div>
+                        <div>&bull; <strong>Safety:</strong> A snapshot backup will be created in PostgreSQL before changes are applied.</div>
+                      </div>
+
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                        <button
+                          onClick={() => setReconfigStep(3)}
+                          style={{ padding: "6px 14px", backgroundColor: "#27272a", color: C.text, border: "none", borderRadius: 6, cursor: "pointer", fontSize: 13 }}
+                        >
+                          &larr; Back
+                        </button>
+                        <button
+                          disabled={reconfigSubmitting}
+                          onClick={async () => {
+                            setReconfigSubmitting(true);
+                            try {
+                              const selectedFacts = reconfigFacts
+                                .filter((f) => f.selected && f.value.trim())
+                                .map((f) => ({
+                                  category: f.category,
+                                  fact_key: f.fact_key || f.category,
+                                  value: f.value.trim(),
+                                  source: "user",
+                                  status: "verified",
+                                }));
+
+                              await reconfigureCandidateProfile({
+                                display_name: reconfigName.trim(),
+                                contact: {
+                                  email: reconfigEmail.trim(),
+                                  phone: reconfigPhone.trim(),
+                                  city: reconfigCity.trim(),
+                                  linkedin_url: reconfigLinkedIn.trim() || undefined,
+                                  github_url: reconfigGitHub.trim() || undefined,
+                                  portfolio_url: reconfigPortfolio.trim() || undefined,
+                                },
+                                facts: selectedFacts,
+                                replace_all_facts: true,
+                              });
+
+                              setProfName(reconfigName.trim());
+                              setProfEmail(reconfigEmail.trim());
+                              setProfPhone(reconfigPhone.trim());
+                              setProfCity(reconfigCity.trim());
+                              setProfLinkedIn(reconfigLinkedIn.trim());
+                              setProfGitHub(reconfigGitHub.trim());
+                              setProfPortfolio(reconfigPortfolio.trim());
+                              setReconfigureOpen(false);
+                              setIsEditingProfile(false);
+                              setProfMsg("Profile reconfigured successfully! Candidate revision updated and match rescoring queued.");
+                              await loadAll();
+                            } catch (err) {
+                              alert("Failed to reconfigure profile: " + (err instanceof Error ? err.message : String(err)));
+                            } finally {
+                              setReconfigSubmitting(false);
+                            }
+                          }}
+                          style={{
+                            padding: "10px 20px",
+                            backgroundColor: C.green,
+                            color: "#000",
+                            fontWeight: 700,
+                            borderRadius: 6,
+                            border: "none",
+                            cursor: "pointer",
+                            fontSize: 13,
+                          }}
+                        >
+                          {reconfigSubmitting ? "Committing Changes..." : "Confirm & Replace Profile"}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
 
               {/* Resume Version Management & Upload */}
               <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 20 }}>
@@ -3237,14 +3649,27 @@ export default function App() {
                           </button>
                         ) : (
                           <button
-                            onClick={() => {
-                              alert("Google Cloud OAuth Setup: Set GMAIL_CLIENT_ID and GMAIL_CLIENT_SECRET in backend .env to enable OAuth callback.");
+                            onClick={async () => {
+                              try {
+                                const res = await startGmailOauth();
+                                if (res.auth_url) {
+                                  window.open(res.auth_url, "_blank");
+                                  setGmailMsg("Google authorization page opened in a new tab. Please complete sign-in and permissions.");
+                                }
+                              } catch (err) {
+                                alert(
+                                  "Actionable Configuration Required: " +
+                                    (err instanceof Error ? err.message : String(err)) +
+                                    "\n\nPlease ensure GMAIL_CLIENT_ID and GMAIL_CLIENT_SECRET are set in your local .env file."
+                                );
+                              }
                             }}
                             style={{ padding: "8px 14px", backgroundColor: C.indigo, color: "#fff", border: "none", borderRadius: 6, cursor: "pointer", fontSize: 12, fontWeight: 600 }}
                           >
                             Connect Gmail
                           </button>
                         )}
+
                       </div>
                     </div>
                     {gmailMsg && <div style={{ fontSize: 12, color: C.green }}>{gmailMsg}</div>}

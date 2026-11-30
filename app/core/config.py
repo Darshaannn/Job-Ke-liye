@@ -34,6 +34,9 @@ class Settings(BaseSettings):
     # Security
     session_secret: str = Field(default="CHANGE_ME_LOCAL_DEV_ONLY", repr=False)
     groq_api_key: str | None = Field(default=None, repr=False)
+    gmail_client_id: str | None = Field(default=None, repr=False)
+    gmail_client_secret: str | None = Field(default=None, repr=False)
+    gmail_redirect_uri: str = "http://127.0.0.1:8000/api/v1/oauth/gmail/callback"
     allowed_hosts: str = "127.0.0.1,localhost,testserver"
     allowed_origins: str = "http://127.0.0.1:5173,http://localhost:5173"
 

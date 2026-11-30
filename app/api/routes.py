@@ -1,3 +1,4 @@
+import hashlib
 import json
 from datetime import UTC, datetime, timezone
 from typing import Any
@@ -29,6 +30,7 @@ from app.schemas.foundation import (
     PreferenceOut,
     PreferenceUpdate,
     ProfileOut,
+    ProfileReconfigureRequest,
     ProfileUpdate,
 )
 from app.schemas.matching import EligibilityStatus, MatchExplanation, MatchOut, PaginatedMatchesOut
@@ -122,6 +124,25 @@ def put_profile(
     enc: EncryptionService = Depends(get_encryption_service),
 ) -> ProfileOut:
     return profile_service.update_profile(db, enc, payload)
+
+
+@api_router.post("/profile/reconfigure", response_model=ProfileOut)
+def reconfigure_profile(
+    payload: ProfileReconfigureRequest,
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+    enc: EncryptionService = Depends(get_encryption_service),
+) -> ProfileOut:
+    out = profile_service.reconfigure_candidate_profile(db, enc, payload)
+    # Queue background rescore task to update match scores with new candidate profile
+    try:
+        discovery_service.enqueue_task(db, task_type="rescore_matches", payload_json="{}")
+        db.commit()
+    except Exception:
+        pass
+    return out
+
+
 
 
 @api_router.get("/preferences", response_model=PreferenceOut)
@@ -967,14 +988,50 @@ def create_outreach_draft(
         ) from exc
 
 
+@api_router.post("/email/approve")
+def approve_email_send(
+    payload: email_service.EmailApprovalRequest,
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    try:
+        return email_service.create_email_approval(db, payload.draft_id)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "NOT_FOUND", "message": str(exc)},
+        ) from exc
+    except PermissionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"code": "APPROVAL_BLOCKED", "message": str(exc)},
+        ) from exc
+
+
 @api_router.post("/email/send", response_model=email_service.EmailSendResult)
 def send_email(
     payload: email_service.EmailSendRequest,
     _session: str = Depends(require_session),
     db: Session = Depends(get_db),
 ) -> email_service.EmailSendResult:
+    # Resolve real transport: GmailTransport if OAuth connection token exists
+    conn = db.scalar(
+        select(email_service.OAuthConnection)
+        .where(email_service.OAuthConnection.provider == "gmail", email_service.OAuthConnection.revoked == False)
+        .order_by(email_service.OAuthConnection.id.desc())
+    )
+    access_token = None
+    if conn and conn.encrypted_tokens:
+        try:
+            tokens = json.loads(conn.encrypted_tokens)
+            access_token = tokens.get("access_token")
+        except Exception:
+            pass
+
+    transport = email_service.GmailTransport(access_token=access_token)
     try:
-        return email_service.send_outreach_email(db, payload, email_service.FakeEmailTransport())
+        return email_service.send_outreach_email(db, payload, transport)
+
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -1003,12 +1060,42 @@ def get_gmail_oauth_status(
     return email_service.get_gmail_status(db)
 
 
+@api_router.post("/oauth/gmail/start")
+def start_gmail_oauth(
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> dict[str, str]:
+    try:
+        return email_service.initiate_gmail_oauth(db)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"code": "OAUTH_CONFIG_REQUIRED", "message": str(exc)},
+        ) from exc
+
+
+@api_router.get("/oauth/gmail/callback")
+def gmail_oauth_callback(
+    code: str,
+    state: str,
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    try:
+        return email_service.exchange_gmail_code(db, code, state)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"code": "OAUTH_EXCHANGE_FAILED", "message": str(exc)},
+        ) from exc
+
+
 @api_router.post("/oauth/gmail/revoke")
 def revoke_gmail_oauth(
     _session: str = Depends(require_session),
     db: Session = Depends(get_db),
 ) -> dict[str, str]:
     return email_service.revoke_oauth(db)
+
 
 
 @api_router.post("/email/alerts/ingest")
@@ -1031,19 +1118,25 @@ def ingest_email_job_alert(
     from app.services.discovery_service import ManualJobImport, import_manual_job
     from app.services import matching_service
 
+    # Use cryptographic SHA-256 for persistent deduplication
+    url_val = str(parsed.get("apply_url") or "")
+    stable_ext_id = f"alert-{hashlib.sha256((subject + '|' + url_val).encode('utf-8')).hexdigest()[:16]}"
     job_data = ManualJobImport(
         source_name=str(parsed["provider"]),
-        external_job_id=f"alert-{abs(hash(subject + str(parsed.get('apply_url') or '')))}",
+        external_job_id=stable_ext_id,
         company_name=str(parsed["company"]),
         title=str(parsed["title"]),
         location_text=str(parsed["location"]),
         remote_scope=str(parsed["remote_scope"]),
+        employment_type=str(parsed.get("employment_type") or "internship"),
         stipend_min=parsed["stipend_min"] if isinstance(parsed["stipend_min"], int) else None,
         stipend_currency="INR" if parsed["stipend_min"] else None,
-        stipend_period="monthly" if parsed["stipend_min"] else "unknown",
+        stipend_period=str(parsed.get("stipend_period") or "unknown"),
+        apply_url=url_val,
         description_text=str(parsed["description"]),
     )
     job_out = import_manual_job(db, job_data)
+
     job_row = db.get(Job, job_out.id)
     if job_row:
         match_out = matching_service.score_job_for_profile(db, enc, job_row)

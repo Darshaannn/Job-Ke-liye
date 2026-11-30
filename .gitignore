@@ -35,3 +35,6 @@ Thumbs.db
 backup_*.json
 *.sql
 *.dump
+credentials.json
+client_secret*.json
+tokens.json

@@ -4,7 +4,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.encryption import EncryptionService
-from app.models.foundation import AuditEvent, Preference, Profile, ProfileFact, SystemSetting
+from app.models.foundation import AuditEvent, Preference, Profile, ProfileBackup, ProfileFact, SystemSetting
 from app.schemas.foundation import (
     ContactInfo,
     ControlStateOut,
@@ -16,6 +16,7 @@ from app.schemas.foundation import (
     PreferenceOut,
     PreferenceUpdate,
     ProfileOut,
+    ProfileReconfigureRequest,
     ProfileUpdate,
     StipendPeriod,
     TargetRole,
@@ -248,3 +249,72 @@ def delete_local_data(db: Session) -> None:
         db.delete(profile)
     record_audit(db, "DATA_DELETED", "Deleted local profile, preferences, and facts")
     db.flush()
+
+
+def reconfigure_candidate_profile(
+    db: Session, enc: EncryptionService, payload: ProfileReconfigureRequest
+) -> ProfileOut:
+    """Transactionally reconfigures real candidate profile:
+    1. Creates a protected snapshot backup of current state.
+    2. Overwrites display_name and encrypted contact details.
+    3. Replaces or appends verified facts, preventing duplicates.
+    4. Increments candidate revision (invalidating prior approvals).
+    """
+    profile = get_or_seed_profile(db, enc)
+
+    # 1. Take a protected backup before destructive replacement
+    existing_facts = list_facts(db, enc)
+    facts_snapshot = [
+        {"category": f.category, "fact_key": f.fact_key, "value": f.value, "status": f.status.value}
+        for f in existing_facts
+    ]
+    backup = ProfileBackup(
+        profile_id=profile.id,
+        revision=profile.revision,
+        display_name=profile.display_name,
+        contact_json=profile.encrypted_contact_json,
+        facts_json=json.dumps(facts_snapshot),
+    )
+    db.add(backup)
+
+    # 2. Update profile personal info
+    profile.display_name = payload.display_name.strip()
+    profile.encrypted_contact_json = enc.encrypt(payload.contact.model_dump_json())
+    profile.is_synthetic = False
+    profile.revision += 1
+
+    # 3. Handle facts
+    if payload.replace_all_facts:
+        for f_row in db.scalars(select(ProfileFact).where(ProfileFact.profile_id == profile.id)).all():
+            db.delete(f_row)
+
+    # Add verified facts, deduplicating by (category.lower(), fact_key.lower())
+    seen_keys: set[tuple[str, str]] = set()
+    if not payload.replace_all_facts:
+        for f in existing_facts:
+            seen_keys.add((f.category.lower().strip(), f.fact_key.lower().strip()))
+
+    for new_f in payload.facts:
+        key_tuple = (new_f.category.lower().strip(), new_f.fact_key.lower().strip())
+        if key_tuple in seen_keys:
+            continue
+        seen_keys.add(key_tuple)
+        db.add(
+            ProfileFact(
+                profile_id=profile.id,
+                category=new_f.category.strip(),
+                fact_key=new_f.fact_key.strip(),
+                encrypted_value=enc.encrypt(new_f.value.strip()),
+                source=new_f.source.value,
+                status=new_f.status.value,
+            )
+        )
+
+    record_audit(
+        db,
+        "PROFILE_RECONFIGURED",
+        f"Reconfigured profile to revision {profile.revision} (synthetic=False, facts={len(payload.facts)})",
+    )
+    db.flush()
+    return read_profile(db, enc)
+
