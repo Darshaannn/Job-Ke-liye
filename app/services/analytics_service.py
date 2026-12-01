@@ -5,7 +5,7 @@ from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from app.models.application import ApplicationAttempt
-from app.models.matching import Match
+from app.models.matching import Job, Match
 from app.schemas.matching import MatchExplanation
 
 
@@ -25,11 +25,22 @@ def _escape_csv_cell(val: str) -> str:
 
 
 def get_analytics_summary(db: Session) -> AnalyticsSummaryOut:
-    total_matches = db.scalar(select(func.count(Match.id))) or 0
+    total_matches = (
+        db.scalar(
+            select(func.count(Match.id))
+            .join(Job, Match.job_id == Job.id)
+            .where(Job.is_archived == False, Job.is_closed == False)
+        )
+        or 0
+    )
     eligible_or_review = (
         db.scalar(
-            select(func.count(Match.id)).where(
-                Match.eligibility_status.in_(["eligible", "review"])
+            select(func.count(Match.id))
+            .join(Job, Match.job_id == Job.id)
+            .where(
+                Match.eligibility_status.in_(["eligible", "review"]),
+                Job.is_archived == False,
+                Job.is_closed == False,
             )
         )
         or 0
@@ -62,8 +73,12 @@ def get_analytics_summary(db: Session) -> AnalyticsSummaryOut:
 
     gap_counter: Counter[str] = Counter()
     rows = db.scalars(
-        select(Match.explanation_json).where(
-            Match.eligibility_status.in_(["eligible", "review"])
+        select(Match.explanation_json)
+        .join(Job, Match.job_id == Job.id)
+        .where(
+            Match.eligibility_status.in_(["eligible", "review"]),
+            Job.is_archived == False,
+            Job.is_closed == False,
         )
     ).all()
     for raw_json in rows:

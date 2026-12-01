@@ -32,6 +32,19 @@ def is_discovery_active(db) -> bool:
 
 
 def execute_discovery_scan_sync(task_id: int) -> dict:
+    """Legacy company-first ATS scan is retired. Cancel immediately without scanning."""
+    session_factory = get_session_factory()
+    with session_factory() as db:
+        task = db.get(Task, task_id)
+        if not task:
+            return {"status": "error", "message": "Task not found"}
+        task.status = "cancelled"
+        task.payload_json = json.dumps({"reason": "legacy_ats_retired"})
+        db.commit()
+    return {"status": "cancelled", "reason": "legacy_ats_retired"}
+
+
+def _retired_execute_discovery_scan_sync_unused(task_id: int) -> dict:
     """Bounded, synchronous worker executed in a background thread."""
     from app.core.encryption import EncryptionService, OSKeyringAdapter
     from app.services import matching_service

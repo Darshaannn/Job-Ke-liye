@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Activity,
   BarChart3,
@@ -171,6 +171,12 @@ export default function App() {
   const [prefs, setPrefs] = useState<PreferencesData | null>(null);
   const [sources, setSources] = useState<SourceItem[]>([]);
   const [platforms, setPlatforms] = useState<PlatformData[]>([]);
+  const [platformsLoading, setPlatformsLoading] = useState<boolean>(true);
+  const [platformsLoaded, setPlatformsLoaded] = useState<boolean>(false);
+  const [platformsError, setPlatformsError] = useState<string | null>(null);
+  const [platformToggleError, setPlatformToggleError] = useState<string | null>(null);
+  const [togglingPlatformIds, setTogglingPlatformIds] = useState<Record<string, boolean>>({});
+  const platformReqIdRef = useRef<number>(0);
   const [aiStatus, setAiStatus] = useState<{ default_provider: string; groq_configured: boolean; groq_models: string[] } | null>(null);
   const [groqTestMsg, setGroqTestMsg] = useState<string | null>(null);
   const [facts, setFacts] = useState<FactItem[]>([]);
@@ -355,13 +361,82 @@ export default function App() {
     }
   }
 
+  async function loadPlatforms() {
+    const reqId = ++platformReqIdRef.current;
+    setPlatformsLoading(true);
+    setPlatformsError(null);
+    try {
+      const data = await fetchPlatforms();
+      if (reqId !== platformReqIdRef.current) return;
+      setPlatforms(data);
+      setPlatformsLoaded(true);
+    } catch (err) {
+      if (reqId !== platformReqIdRef.current) return;
+      setPlatformsError(err instanceof Error ? err.message : "Failed to load job platforms.");
+    } finally {
+      if (reqId === platformReqIdRef.current) {
+        setPlatformsLoading(false);
+      }
+    }
+  }
+
+  async function handleTogglePlatform(platformId: string, enabled: boolean) {
+    setPlatformToggleError(null);
+    setTogglingPlatformIds((prev) => ({ ...prev, [platformId]: true }));
+    try {
+      const res = await togglePlatform(platformId, enabled);
+      setPlatforms((prev) =>
+        prev.map((p) => (p.platform_id === platformId ? { ...p, enabled: res.enabled } : p))
+      );
+    } catch (err) {
+      setPlatformToggleError(
+        `Failed to update ${platformId}: ${err instanceof Error ? err.message : String(err)}`
+      );
+    } finally {
+      setTogglingPlatformIds((prev) => {
+        const next = { ...prev };
+        delete next[platformId];
+        return next;
+      });
+    }
+  }
+
+  async function handleBulkTogglePlatforms(enabled: boolean) {
+    setPlatformToggleError(null);
+    const targets = platforms.filter((p) => p.enabled !== enabled);
+    if (targets.length === 0) return;
+
+    const failed: string[] = [];
+    for (const p of targets) {
+      setTogglingPlatformIds((prev) => ({ ...prev, [p.platform_id]: true }));
+      try {
+        const res = await togglePlatform(p.platform_id, enabled);
+        setPlatforms((prev) =>
+          prev.map((item) => (item.platform_id === p.platform_id ? { ...item, enabled: res.enabled } : item))
+        );
+      } catch (err) {
+        failed.push(p.name);
+      } finally {
+        setTogglingPlatformIds((prev) => {
+          const next = { ...prev };
+          delete next[p.platform_id];
+          return next;
+        });
+      }
+    }
+    if (failed.length > 0) {
+      setPlatformToggleError(`Failed to update: ${failed.join(", ")}.`);
+    }
+  }
+
   async function loadAll() {
     setLoading(true);
     setError(null);
     try {
       const ob = await fetchOnboardingStatus();
       setOnboardingDone(ob.completed);
-      const [s, mRes, qItems, p, f, a, pr, src, plats, ai, pkgs, comps, drafts, trk, rems, sched, activeTaskRes, rVers, aBank, gStat, aiSet] = await Promise.all([
+      void loadPlatforms();
+      const [s, mRes, qItems, p, f, a, pr, src, ai, pkgs, comps, drafts, trk, rems, sched, activeTaskRes, rVers, aBank, gStat, aiSet] = await Promise.all([
         fetchDashboardSummary(),
         fetchMatches({ eligibility: "eligible", decision: "none", page: 1, page_size: 25 }),
         fetchQueueMatches(),
@@ -370,7 +445,6 @@ export default function App() {
         fetchAnalytics(),
         fetchPreferences(),
         fetchSources(),
-        fetchPlatforms().catch(() => []),
         fetchAiStatus(),
         fetchPackages(),
         fetchCompanies(),
@@ -405,7 +479,6 @@ export default function App() {
       setAnalytics(a);
       setPrefs(pr);
       setSources(src);
-      setPlatforms(plats);
       setAiStatus(ai);
       setPackages(pkgs);
       setCompanies(comps);
@@ -1031,10 +1104,7 @@ export default function App() {
                 <h3 style={{ fontSize: 16, fontWeight: 600, marginBottom: 12 }}>Operational Quick Actions</h3>
                 <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
                   <button
-                    onClick={() => {
-                      setTab("discovery");
-                      handleStartAutomaticDiscovery();
-                    }}
+                    onClick={() => setTab("discovery")}
                     style={{
                       display: "flex",
                       alignItems: "center",
@@ -1268,30 +1338,24 @@ export default function App() {
               <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 20 }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16, flexWrap: "wrap", gap: 12 }}>
                   <div>
-                    <h3 style={{ fontSize: 16, fontWeight: 600, margin: 0 }}>Job Platforms ({platforms.length})</h3>
+                    <h3 style={{ fontSize: 16, fontWeight: 600, margin: 0 }}>
+                      Job Platforms {platformsLoaded || platforms.length > 0 ? `(${platforms.length})` : ""}
+                    </h3>
                     <p style={{ fontSize: 12, color: C.muted, margin: "4px 0 0 0" }}>
                       Select platforms to search via authorized email alerts or assisted manual search.
                     </p>
                   </div>
                   <div style={{ display: "flex", gap: 8 }}>
                     <button
-                      onClick={async () => {
-                        for (const p of platforms) {
-                          if (!p.enabled) await togglePlatform(p.platform_id, true);
-                        }
-                        await loadAll();
-                      }}
+                      onClick={() => void handleBulkTogglePlatforms(true)}
+                      disabled={platformsLoading && !platformsLoaded}
                       style={{ padding: "6px 12px", backgroundColor: "#27272a", color: C.text, border: `1px solid ${C.border}`, borderRadius: 6, fontSize: 12, cursor: "pointer" }}
                     >
                       Select All
                     </button>
                     <button
-                      onClick={async () => {
-                        for (const p of platforms) {
-                          if (p.enabled) await togglePlatform(p.platform_id, false);
-                        }
-                        await loadAll();
-                      }}
+                      onClick={() => void handleBulkTogglePlatforms(false)}
+                      disabled={platformsLoading && !platformsLoaded}
                       style={{ padding: "6px 12px", backgroundColor: "#27272a", color: C.muted, border: `1px solid ${C.border}`, borderRadius: 6, fontSize: 12, cursor: "pointer" }}
                     >
                       Deselect All
@@ -1299,84 +1363,156 @@ export default function App() {
                   </div>
                 </div>
 
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))", gap: 14 }}>
-                  {platforms.map((p) => (
-                    <div
-                      key={p.platform_id}
+                {platformsError && (
+                  <div
+                    role="alert"
+                    style={{
+                      marginBottom: 14,
+                      padding: "10px 14px",
+                      backgroundColor: "#ef444418",
+                      border: `1px solid ${C.red}`,
+                      borderRadius: 6,
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      gap: 12,
+                      fontSize: 13,
+                      color: "#fca5a5",
+                    }}
+                  >
+                    <span>Failed to load job platforms: {platformsError}</span>
+                    <button
+                      onClick={() => void loadPlatforms()}
+                      disabled={platformsLoading}
                       style={{
-                        backgroundColor: "#09090b",
-                        border: `1px solid ${p.enabled ? C.indigo : C.border}`,
-                        borderRadius: 6,
-                        padding: 14,
-                        display: "flex",
-                        flexDirection: "column",
-                        gap: 10,
+                        padding: "5px 12px",
+                        backgroundColor: C.red,
+                        color: "#fff",
+                        border: "none",
+                        borderRadius: 4,
+                        fontSize: 12,
+                        fontWeight: 600,
+                        cursor: platformsLoading ? "not-allowed" : "pointer",
                       }}
                     >
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
-                        <div>
-                          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                            <span style={{ fontWeight: 700, fontSize: 15, color: C.text }}>{p.name}</span>
-                            <span style={{ fontSize: 10, padding: "2px 6px", borderRadius: 4, backgroundColor: p.priority === "primary" ? "#6366f122" : "#27272a", color: p.priority === "primary" ? C.indigo : C.muted, textTransform: "uppercase", fontWeight: 600 }}>
-                              {p.priority}
+                      {platformsLoading ? "Retrying..." : "Retry"}
+                    </button>
+                  </div>
+                )}
+
+                {platformToggleError && (
+                  <div
+                    role="alert"
+                    style={{
+                      marginBottom: 14,
+                      padding: "8px 12px",
+                      backgroundColor: "#f59e0b18",
+                      border: `1px solid ${C.amber}`,
+                      borderRadius: 6,
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      fontSize: 12,
+                      color: "#fcd34d",
+                    }}
+                  >
+                    <span>{platformToggleError}</span>
+                    <button
+                      onClick={() => setPlatformToggleError(null)}
+                      style={{ background: "none", border: "none", color: "#fcd34d", cursor: "pointer", fontSize: 12, fontWeight: 600 }}
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                )}
+
+                {platformsLoading && !platformsLoaded ? (
+                  <div style={{ padding: 24, textAlign: "center", color: C.muted, fontSize: 13 }}>
+                    Loading job platforms...
+                  </div>
+                ) : platformsLoaded && !platformsLoading && !platformsError && platforms.length === 0 ? (
+                  <div style={{ padding: 24, textAlign: "center", color: C.muted, fontSize: 13 }}>
+                    No job platforms configured.
+                  </div>
+                ) : (
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))", gap: 14 }}>
+                    {platforms.map((p) => (
+                      <div
+                        key={p.platform_id}
+                        style={{
+                          backgroundColor: "#09090b",
+                          border: `1px solid ${p.enabled ? C.indigo : C.border}`,
+                          borderRadius: 6,
+                          padding: 14,
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: 10,
+                        }}
+                      >
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+                          <div>
+                            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                              <span style={{ fontWeight: 700, fontSize: 15, color: C.text }}>{p.name}</span>
+                              <span style={{ fontSize: 10, padding: "2px 6px", borderRadius: 4, backgroundColor: p.priority === "primary" ? "#6366f122" : "#27272a", color: p.priority === "primary" ? C.indigo : C.muted, textTransform: "uppercase", fontWeight: 600 }}>
+                                {p.priority}
+                              </span>
+                            </div>
+                            <div style={{ fontSize: 11, color: C.muted, marginTop: 2 }}>{p.website}</div>
+                          </div>
+                          <input
+                            type="checkbox"
+                            aria-label={`Select ${p.name}`}
+                            checked={p.enabled}
+                            disabled={Boolean(togglingPlatformIds[p.platform_id])}
+                            onChange={(e) => void handleTogglePlatform(p.platform_id, e.target.checked)}
+                            style={{ cursor: togglingPlatformIds[p.platform_id] ? "wait" : "pointer", width: 18, height: 18 }}
+                          />
+                        </div>
+
+                        <div style={{ fontSize: 11, backgroundColor: "#18181b", padding: 8, borderRadius: 4, display: "flex", flexDirection: "column", gap: 4 }}>
+                          <div>
+                            <span style={{ color: C.muted }}>Mode: </span>
+                            <span style={{ color: p.connection_status === "connected" ? C.green : C.amber, fontWeight: 600 }}>
+                              {p.available_mode}
                             </span>
                           </div>
-                          <div style={{ fontSize: 11, color: C.muted, marginTop: 2 }}>{p.website}</div>
+                          <div style={{ color: C.muted }}>
+                            Retrieved: <strong style={{ color: C.text }}>{p.genuine_internships_retrieved}</strong> | Relevant: <strong style={{ color: C.green }}>{p.relevant_matches_count}</strong>
+                          </div>
+                          {p.last_failure_reason && (
+                            <div style={{ color: C.amber, fontSize: 10 }}>{p.last_failure_reason}</div>
+                          )}
                         </div>
-                        <input
-                          type="checkbox"
-                          checked={p.enabled}
-                          onChange={async (e) => {
-                            await togglePlatform(p.platform_id, e.target.checked);
-                            await loadAll();
-                          }}
-                          style={{ cursor: "pointer", width: 18, height: 18 }}
-                        />
-                      </div>
 
-                      <div style={{ fontSize: 11, backgroundColor: "#18181b", padding: 8, borderRadius: 4, display: "flex", flexDirection: "column", gap: 4 }}>
-                        <div>
-                          <span style={{ color: C.muted }}>Mode: </span>
-                          <span style={{ color: p.connection_status === "connected" ? C.green : C.amber, fontWeight: 600 }}>
-                            {p.available_mode}
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "auto" }}>
+                          <a
+                            href={p.assisted_search_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            style={{
+                              padding: "5px 10px",
+                              backgroundColor: "#27272a",
+                              color: "#38bdf8",
+                              borderRadius: 4,
+                              fontSize: 11,
+                              fontWeight: 600,
+                              textDecoration: "none",
+                              display: "flex",
+                              alignItems: "center",
+                              gap: 4,
+                            }}
+                          >
+                            <span>Open Platform Search</span>
+                            <ExternalLink size={11} />
+                          </a>
+                          <span style={{ fontSize: 10, color: C.muted }}>
+                            {p.last_successful_search ? `Synced ${new Date(p.last_successful_search).toLocaleDateString()}` : "Not synced yet"}
                           </span>
                         </div>
-                        <div style={{ color: C.muted }}>
-                          Retrieved: <strong style={{ color: C.text }}>{p.genuine_internships_retrieved}</strong> | Relevant: <strong style={{ color: C.green }}>{p.relevant_matches_count}</strong>
-                        </div>
-                        {p.last_failure_reason && (
-                          <div style={{ color: C.amber, fontSize: 10 }}>{p.last_failure_reason}</div>
-                        )}
                       </div>
-
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "auto" }}>
-                        <a
-                          href={p.assisted_search_url}
-                          target="_blank"
-                          rel="noreferrer"
-                          style={{
-                            padding: "5px 10px",
-                            backgroundColor: "#27272a",
-                            color: "#38bdf8",
-                            borderRadius: 4,
-                            fontSize: 11,
-                            fontWeight: 600,
-                            textDecoration: "none",
-                            display: "flex",
-                            alignItems: "center",
-                            gap: 4,
-                          }}
-                        >
-                          <span>Open Platform Search</span>
-                          <ExternalLink size={11} />
-                        </a>
-                        <span style={{ fontSize: 10, color: C.muted }}>
-                          {p.last_successful_search ? `Synced ${new Date(p.last_successful_search).toLocaleDateString()}` : "Not synced yet"}
-                        </span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* Add Source Modal */}
@@ -1454,46 +1590,8 @@ export default function App() {
                 </div>
               )}
 
-              {/* Secondary Options: Single Board Scan & Manual Job Import */}
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 20 }}>
-                {/* Single ATS Scan */}
-                <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 20 }}>
-                  <h3 style={{ fontSize: 15, fontWeight: 600, marginBottom: 12 }}>Single Company Board Scan</h3>
-                  <form onSubmit={handleSingleAtsScan} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-                    <div>
-                      <label style={{ fontSize: 12, color: C.muted, display: "block", marginBottom: 4 }}>ATS Platform</label>
-                      <select
-                        value={atsSource}
-                        onChange={(e) => setAtsSource(e.target.value as any)}
-                        style={{ width: "100%", padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6 }}
-                      >
-                        <option value="greenhouse">Greenhouse</option>
-                        <option value="lever">Lever</option>
-                        <option value="ashby">Ashby</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label style={{ fontSize: 12, color: C.muted, display: "block", marginBottom: 4 }}>Board Identifier</label>
-                      <input
-                        type="text"
-                        value={atsBoard}
-                        onChange={(e) => setAtsBoard(e.target.value)}
-                        placeholder="e.g. vercel, scaleai, replit"
-                        style={{ width: "100%", padding: 8, backgroundColor: "#09090b", border: `1px solid ${C.border}`, color: C.text, borderRadius: 6 }}
-                        required
-                      />
-                    </div>
-                    <button
-                      type="submit"
-                      disabled={scanning}
-                      style={{ padding: 10, backgroundColor: "#27272a", color: C.text, border: "none", borderRadius: 6, cursor: "pointer", fontWeight: 600 }}
-                    >
-                      Scan Single Board
-                    </button>
-                  </form>
-                </div>
-
-                {/* Manual Job Import */}
+              {/* Manual Job Import */}
+              <div>
                 <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 20 }}>
                   <h3 style={{ fontSize: 15, fontWeight: 600, marginBottom: 12 }}>Manual Job Import & Scoring</h3>
                   <form onSubmit={handleManualImport} style={{ display: "flex", flexDirection: "column", gap: 10 }}>
@@ -1901,13 +1999,10 @@ export default function App() {
                     Try switching filters or scanning more companies using Live Discovery.
                   </p>
                   <button
-                    onClick={() => {
-                      setTab("discovery");
-                      handleStartAutomaticDiscovery();
-                    }}
+                    onClick={() => setTab("discovery")}
                     style={{ padding: "8px 16px", backgroundColor: C.indigo, color: "#fff", border: "none", borderRadius: 6, cursor: "pointer", fontWeight: 600 }}
                   >
-                    Scan More Companies
+                    Find Internships
                   </button>
                 </div>
               ) : (

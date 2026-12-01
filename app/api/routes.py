@@ -502,6 +502,7 @@ def get_match_diagnostics(
         .join(Job, Match.job_id == Job.id)
         .where(
             Job.employment_type == "internship",
+            Job.is_archived == False,
             Job.is_closed == False,
             Match.owner_id == "local_user",
             Job.id.not_in(test_job_subquery),
@@ -615,25 +616,31 @@ def dashboard_summary(
 
     counts_rows = db.execute(
         select(Match.eligibility_status, func.count(Match.id))
+        .join(Job, Match.job_id == Job.id)
         .where(
             Match.owner_id == "local_user",
             Match.job_id.not_in(test_job_subquery),
+            Job.is_archived == False,
+            Job.is_closed == False,
         )
         .group_by(Match.eligibility_status)
     ).all()
     counts = {status_val: cnt for status_val, cnt in counts_rows}
 
-    # Enhanced operational metrics excluding test provenance
+    # Enhanced operational metrics excluding test provenance and archived legacy ATS records
     companies_scanned = db.scalar(
         select(func.count(Source.id)).where(
             Source.last_success_at.is_not(None),
             Source.name != "test_synthetic",
+            Source.is_archived == False,
         )
     ) or 0
     internships_count = db.scalar(
         select(func.count(Job.id)).where(
             Job.employment_type == "internship",
             Job.id.not_in(test_job_subquery),
+            Job.is_archived == False,
+            Job.is_closed == False,
         )
     ) or 0
     approved_count = db.scalar(
@@ -1520,12 +1527,13 @@ def run_discovery_scan(
     db: Session = Depends(get_db),
     enc: EncryptionService = Depends(get_encryption_service),
 ) -> dict[str, object]:
-    controls = profile_service.get_controls(db)
-    if not controls.discovery_enabled:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail={"code": "DISCOVERY_PAUSED", "message": "Discovery is currently paused."},
-        )
+    raise HTTPException(
+        status_code=status.HTTP_410_GONE,
+        detail={
+            "code": "LEGACY_ATS_RETIRED",
+            "message": "Legacy company-board ATS scanning is retired. Use Platform Discovery (/api/v1/discovery/platform-search).",
+        },
+    )
     source = payload.get("source", "greenhouse").lower()
     board = payload.get("board_token", "").strip()
     if source not in {"greenhouse", "lever", "ashby"} or not board:
@@ -1663,7 +1671,7 @@ def verify_all_sources(
     from datetime import UTC, datetime
     from app.models.discovery import Source
 
-    sources = db.scalars(select(Source).order_by(Source.id.asc())).all()
+    sources = db.scalars(select(Source).where(Source.is_archived == False).order_by(Source.id.asc())).all()
     verified_results = []
     for s in sources:
         provider = s.name.split(":")[0] if ":" in s.name else s.name
@@ -1709,6 +1717,11 @@ def upsert_source(
         row = Source(name=name, board_identifier=board, company_name=company_name, careers_url=careers_url, enabled=enabled)
         db.add(row)
     else:
+        if row.is_archived:
+            raise HTTPException(
+                status_code=status.HTTP_410_GONE,
+                detail={"code": "LEGACY_ATS_RETIRED", "message": "Archived legacy ATS sources cannot be re-enabled."},
+            )
         row.board_identifier = board
         if company_name:
             row.company_name = company_name
@@ -1741,39 +1754,19 @@ def delete_source(
     return {"deleted": True}
 
 
-@api_router.post("/discovery/scan-all", status_code=status.HTTP_202_ACCEPTED)
+@api_router.post("/discovery/scan-all", status_code=status.HTTP_410_GONE)
 def scan_all_enabled_sources(
     _session: str = Depends(require_session),
     db: Session = Depends(get_db),
 ) -> dict[str, object]:
-    """Enqueue non-blocking discovery scan task and return HTTP 202."""
-    from app.models.discovery import Task
-
-    controls = profile_service.get_controls(db)
-    if not controls.discovery_enabled:
-        profile_service.set_control(db, "discovery_enabled", True)
-
-    existing = db.scalar(
-        select(Task).where(
-            Task.task_type == "discovery_scan",
-            Task.status.in_(["pending", "running"]),
-        )
+    """Legacy multi-company ATS scan is retired; never enable discovery or enqueue ATS scans."""
+    raise HTTPException(
+        status_code=status.HTTP_410_GONE,
+        detail={
+            "code": "LEGACY_ATS_RETIRED",
+            "message": "Legacy multi-company ATS discovery is retired. Use Platform Discovery (/api/v1/discovery/platform-search).",
+        },
     )
-    if existing is not None:
-        return {
-            "status": "already_running",
-            "task_id": existing.id,
-            "message": "Discovery scan is already in progress.",
-        }
-
-    task = discovery_service.enqueue_task(db, task_type="discovery_scan", payload_json="{}")
-    db.commit()
-
-    return {
-        "status": "accepted",
-        "task_id": task.id,
-        "message": "Discovery scan queued as background task.",
-    }
 
 
 @api_router.get("/discovery/tasks/active")
@@ -1906,7 +1899,9 @@ def get_queue_matches(
         .where(
             Match.owner_id == "local_user",
             Match.candidate_decision == "approved",
+            Job.is_archived == False,
             Job.is_closed == False,
+            Match.requires_revalidation == False,
         )
         .order_by(Match.decided_at.desc().nullslast(), Match.fit_score.desc())
     )

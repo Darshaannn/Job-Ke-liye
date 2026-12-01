@@ -113,25 +113,19 @@ def test_manual_import_deduplication_and_task_lease(client: TestClient, db_sessi
     assert claimed.status == "running"
 
 
-def test_discovery_scan_paused_and_mocked_greenhouse(client: TestClient, monkeypatch: pytest.MonkeyPatch):
-    headers = _auth(client)
-
-    # Paused by default -> 403
-    paused = client.post(
-        "/api/v1/discovery/scan",
-        headers=headers,
-        json={"source": "greenhouse", "board_token": "exampleboard"},
-    )
-    assert paused.status_code == 403
-
-    # Enable discovery + mock Greenhouse GET
-    client.post("/api/v1/controls/discovery", headers=headers, json={"enabled": True})
+def test_discovery_scan_paused_and_mocked_greenhouse(
+    client: TestClient, db_session, monkeypatch: pytest.MonkeyPatch
+):
+    from app.models.matching import Job
     from app.services import discovery_service
 
-    monkeypatch.setattr(
-        discovery_service,
-        "fetch_greenhouse_board",
-        lambda board: [
+    headers = _auth(client)
+    provider_called = False
+
+    def _mock_fetch(board: str):
+        nonlocal provider_called
+        provider_called = True
+        return [
             {
                 "external_job_id": "gh-1",
                 "title": "Python Intern",
@@ -139,12 +133,28 @@ def test_discovery_scan_paused_and_mocked_greenhouse(client: TestClient, monkeyp
                 "apply_url": "https://boards.greenhouse.io/exampleboard/jobs/1",
                 "description_text": "FastAPI",
             }
-        ],
+        ]
+
+    monkeypatch.setattr(discovery_service, "fetch_greenhouse_board", _mock_fetch)
+    before_jobs = db_session.query(Job).count()
+
+    # 1. Discovery paused -> retired 410
+    paused = client.post(
+        "/api/v1/discovery/scan",
+        headers=headers,
+        json={"source": "greenhouse", "board_token": "exampleboard"},
     )
+    assert paused.status_code == 410
+    assert paused.json()["detail"]["code"] == "LEGACY_ATS_RETIRED"
+
+    # 2. Discovery enabled -> still retired 410, no provider call, no imported job
+    client.post("/api/v1/controls/discovery", headers=headers, json={"enabled": True})
     res = client.post(
         "/api/v1/discovery/scan",
         headers=headers,
         json={"source": "greenhouse", "board_token": "exampleboard"},
     )
-    assert res.status_code == 200
-    assert res.json()["imported"] == 1
+    assert res.status_code == 410
+    assert res.json()["detail"]["code"] == "LEGACY_ATS_RETIRED"
+    assert provider_called is False
+    assert db_session.query(Job).count() == before_jobs
