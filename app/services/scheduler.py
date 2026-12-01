@@ -294,6 +294,140 @@ def execute_rescore_matches_sync(task_id: int) -> dict:
     return {"status": "completed", "rescored": total_rescored}
 
 
+def execute_platform_search_sync(task_id: int) -> dict:
+    """Execute platform-first internship discovery for ONLY the selected platforms."""
+    from app.core.encryption import EncryptionService, OSKeyringAdapter
+    from app.models.discovery import Platform
+    from app.services import email_service, matching_service, platform_service
+
+    enc = EncryptionService(OSKeyringAdapter(), auto_provision=True)
+    session_factory = get_session_factory()
+
+    with session_factory() as db:
+        task = db.get(Task, task_id)
+        if not task:
+            return {"status": "error", "message": "Task not found"}
+
+        payload = json.loads(task.payload_json or "{}")
+        selected_platforms: list[str] = payload.get("platform_ids", [])
+        retrieval_methods: list[str] = payload.get("retrieval_methods", ["email_alerts"])
+
+        if not is_discovery_active(db):
+            task.status = "cancelled"
+            task.payload_json = json.dumps({**payload, "reason": "discovery_disabled"})
+            db.commit()
+            return {"status": "skipped", "reason": "discovery_disabled"}
+
+        task.status = "running"
+        db.commit()
+
+        gmail_connected = platform_service.get_gmail_connection_state(db) == "connected"
+        ctx = matching_service.build_candidate_match_context(db, enc)
+
+        progress: dict = {
+            "platform_ids": selected_platforms,
+            "current_platform": None,
+            "retrieval_method": None,
+            "platforms_completed": [],
+            "genuine_listings_retrieved": 0,
+            "duplicates": 0,
+            "relevant_internships": 0,
+            "recommended": 0,
+            "needs_review": 0,
+            "excluded": 0,
+            "blocked_platforms": [],
+            "errors": [],
+        }
+
+        for pid in selected_platforms:
+            with session_factory() as check_db:
+                curr_task = check_db.get(Task, task_id)
+                if not is_discovery_active(check_db) or (curr_task and curr_task.status in {"cancelling", "cancelled"}):
+                    if curr_task:
+                        curr_task.status = "cancelled"
+                        check_db.commit()
+                    return {"status": "cancelled", **progress}
+
+            plat = db.scalar(select(Platform).where(Platform.platform_id == pid))
+            if not plat:
+                progress["errors"].append(f"Unknown platform: {pid}")
+                continue
+
+            now = datetime.now(UTC)
+            plat.last_attempted_search = now
+            progress["current_platform"] = pid
+
+            if "email_alerts" in retrieval_methods:
+                progress["retrieval_method"] = "email_alerts"
+                if not gmail_connected:
+                    msg = f"{plat.name}: Gmail read-only authorization required for automated alert sync."
+                    plat.last_failure_reason = msg
+                    progress["blocked_platforms"].append({"platform_id": pid, "reason": msg})
+                else:
+                    try:
+                        alerts = email_service.sync_gmail_job_alerts(db, [pid])
+                        for alert in alerts:
+                            # Ingest each genuine alert
+                            rec = discovery_service.NormalizedJobRecord(
+                                source_name=pid,
+                                external_job_id=str(alert.get("gmail_message_id") or f"{pid}-{now.timestamp()}"),
+                                company_name=str(alert.get("company") or "Unknown Employer"),
+                                title=str(alert.get("title") or "Software Intern"),
+                                location_text=str(alert.get("location") or "unknown"),
+                                remote_scope=str(alert.get("remote_scope") or "unknown"),
+                                employment_type="internship",
+                                stipend_min=alert.get("stipend_min") if isinstance(alert.get("stipend_min"), int) else None,
+                                stipend_currency=str(alert.get("stipend_currency") or "INR") if alert.get("stipend_min") else None,
+                                stipend_period="monthly" if alert.get("stipend_min") else "unknown",
+                                description_text=str(alert.get("body_excerpt") or ""),
+                                apply_url=str(alert.get("apply_url") or ""),
+                                original_posting_url=str(alert.get("apply_url") or ""),
+                            )
+                            job, is_new = discovery_service.ingest_normalized_job(
+                                db, rec, source_platform=pid, retrieval_method="email_alerts"
+                            )
+                            if is_new:
+                                progress["genuine_listings_retrieved"] += 1
+                                plat.genuine_internships_retrieved += 1
+                                match_res = matching_service.score_job_for_profile(db, enc, job)
+                                if match_res.eligibility_status.value == "eligible":
+                                    progress["recommended"] += 1
+                                    progress["relevant_internships"] += 1
+                                    plat.relevant_matches_count += 1
+                                elif match_res.eligibility_status.value == "review":
+                                    progress["needs_review"] += 1
+                                    progress["relevant_internships"] += 1
+                                    plat.relevant_matches_count += 1
+                                else:
+                                    progress["excluded"] += 1
+                            else:
+                                progress["duplicates"] += 1
+                        plat.last_successful_search = now
+                        plat.last_failure_reason = None
+                    except Exception as exc:
+                        err_msg = f"{plat.name} alert sync error: {exc}"
+                        plat.last_failure_reason = err_msg
+                        progress["errors"].append(err_msg)
+
+            if "authorized_search" in retrieval_methods:
+                progress["retrieval_method"] = "authorized_search"
+                # No free documented public search API exists for these platforms
+                progress["blocked_platforms"].append({
+                    "platform_id": pid,
+                    "reason": f"{plat.name}: Direct automated search API unavailable without paid/restricted access. Use Assisted Search or Email Alerts.",
+                })
+
+            progress["platforms_completed"].append(pid)
+            task.payload_json = json.dumps(progress)
+            db.commit()
+
+        progress["current_platform"] = None
+        task.status = "completed"
+        task.payload_json = json.dumps(progress)
+        db.commit()
+        return {"status": "completed", **progress}
+
+
 async def background_worker_loop():
     """Background worker loop claiming queued background tasks and checking periodic schedules."""
     logger.info("Background worker loop started.")
@@ -323,6 +457,8 @@ async def background_worker_loop():
                     if task_type == "discovery_scan":
                         # Offload to bounded thread pool so FastAPI loop remains responsive
                         await loop.run_in_executor(_executor, execute_discovery_scan_sync, task_id)
+                    elif task_type == "platform_search":
+                        await loop.run_in_executor(_executor, execute_platform_search_sync, task_id)
                     elif task_type == "rescore_matches":
                         # Offload rescoring to worker thread pool in controlled batches
                         await loop.run_in_executor(_executor, execute_rescore_matches_sync, task_id)
@@ -375,15 +511,25 @@ def check_and_trigger_scheduled_discovery(db) -> bool:
     # Prevent overlapping active tasks
     active_task = db.scalar(
         select(Task).where(
-            Task.task_type == "discovery_scan",
+            Task.task_type == "platform_search",
             Task.status.in_(["pending", "running"]),
         )
     )
     if active_task:
         return False
 
-    # Trigger scheduled discovery task
-    discovery_service.enqueue_task(db, "discovery_scan", json.dumps({"trigger": "scheduled"}))
+    # Trigger scheduled platform-first discovery task for enabled platforms only
+    from app.services import platform_service
+    plats = platform_service.ensure_platforms_seeded(db)
+    enabled_ids = [p.platform_id for p in plats if p.enabled]
+    if not enabled_ids:
+        return False
+
+    discovery_service.enqueue_task(
+        db,
+        "platform_search",
+        json.dumps({"trigger": "scheduled", "platform_ids": enabled_ids, "retrieval_methods": ["email_alerts"]}),
+    )
     profile_service.set_text_control(db, "last_scheduled_discovery_at", datetime.now(UTC).isoformat())
     db.add(
         PersistedEvent(

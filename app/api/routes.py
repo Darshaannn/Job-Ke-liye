@@ -313,6 +313,7 @@ def list_matches(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=25, ge=1, le=100),
     include_closed: bool = Query(default=False),
+    include_archived: bool = Query(default=False),
     include_test: bool = Query(default=False),
     _session: str = Depends(require_session),
     db: Session = Depends(get_db),
@@ -331,6 +332,8 @@ def list_matches(
         base_filter.append(Match.job_id.not_in(test_job_subquery))
     if not include_closed:
         base_filter.append(Job.is_closed == False)
+    if not include_archived:
+        base_filter.append(Job.is_archived == False)
 
     # Fast SQL filter counts for Job Inbox tabs (including approved and rejected)
     counts_query = (
@@ -2395,3 +2398,111 @@ def test_groq_connection(
             return {"connected": resp.status_code == 200, "status_code": resp.status_code}
     except Exception:
         return {"connected": False, "detail": "Groq connection failed"}
+
+
+# ==============================================================================
+# PLATFORM-FIRST INTERNSHIP DISCOVERY & GMAIL REVOCATION
+# ==============================================================================
+
+from pydantic import BaseModel
+
+
+class PlatformSearchRequest(BaseModel):
+    platform_ids: list[str]
+    use_saved_preferences: bool = True
+    retrieval_methods: list[str] = ["email_alerts"]
+
+
+@api_router.get("/platforms")
+def list_platforms(
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+    enc: EncryptionService = Depends(get_encryption_service),
+) -> list[dict[str, object]]:
+    from app.services import platform_service
+    plats = platform_service.ensure_platforms_seeded(db)
+    gmail_state = platform_service.get_gmail_connection_state(db)
+    prefs = profile_service.read_preferences(db, enc)
+    return [
+        platform_service.serialize_platform(
+            p,
+            gmail_state=gmail_state,
+            domains=[str(d) for d in (getattr(prefs, "preferred_domains", None) or [])],
+            locations=[str(loc) for loc in prefs.allowed_locations],
+            min_stipend=prefs.min_stipend_amount or 7000,
+        )
+        for p in plats
+    ]
+
+
+@api_router.post("/platforms/{platform_id}/toggle")
+def toggle_platform(
+    platform_id: str,
+    payload: dict[str, bool],
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    from app.models.discovery import Platform
+    from app.services import platform_service
+    platform_service.ensure_platforms_seeded(db)
+    plat = db.scalar(select(Platform).where(Platform.platform_id == platform_id))
+    if not plat:
+        raise HTTPException(status_code=404, detail="Platform not found")
+    plat.enabled = bool(payload.get("enabled", True))
+    db.commit()
+    return {"platform_id": plat.platform_id, "enabled": plat.enabled}
+
+
+@api_router.post("/discovery/platform-search", status_code=status.HTTP_202_ACCEPTED)
+def start_platform_search(
+    payload: PlatformSearchRequest,
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    """Queue a background platform_search task for ONLY the selected platform_ids."""
+    from app.models.discovery import Task
+    if not payload.platform_ids:
+        raise HTTPException(status_code=400, detail="Select at least one platform.")
+
+    # Deduplicate if an identical platform_search task is already pending/running
+    active_tasks = db.scalars(
+        select(Task).where(
+            Task.task_type == "platform_search",
+            Task.status.in_(["pending", "running"]),
+        )
+    ).all()
+    req_set = sorted(set(payload.platform_ids))
+    for t in active_tasks:
+        try:
+            t_data = json.loads(t.payload_json or "{}")
+            if sorted(set(t_data.get("platform_ids", []))) == req_set:
+                return {
+                    "task_id": t.id,
+                    "status": t.status,
+                    "platform_ids": req_set,
+                }
+        except Exception:
+            pass
+
+    task_payload = {
+        "platform_ids": req_set,
+        "use_saved_preferences": payload.use_saved_preferences,
+        "retrieval_methods": payload.retrieval_methods,
+    }
+    task = discovery_service.enqueue_task(db, "platform_search", json.dumps(task_payload))
+    db.commit()
+    return {
+        "task_id": task.id,
+        "status": "queued",
+        "platform_ids": req_set,
+    }
+
+
+@api_router.post("/oauth/gmail/revoke")
+def revoke_gmail(
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> dict[str, str]:
+    res = email_service.revoke_gmail_connection(db)
+    db.commit()
+    return res

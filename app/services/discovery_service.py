@@ -169,6 +169,27 @@ def parse_metadata_from_text(title: str, location: str, description: str) -> dic
     }
 
 
+def ingest_normalized_job(
+    db: Session,
+    record: NormalizedJobRecord,
+    source_platform: str | None = None,
+    retrieval_method: str | None = None,
+) -> tuple[Job, bool]:
+    """Wrapper around ingest_job_record that sets platform-first metadata."""
+    job, is_new, _ = ingest_job_record(db, record)
+    now = datetime.now(UTC)
+    if source_platform:
+        job.source_platform = source_platform
+    if retrieval_method:
+        job.retrieval_method = retrieval_method
+    job.is_archived = False
+    if not job.first_discovered_at:
+        job.first_discovered_at = now
+    job.last_verified_at = now
+    db.flush()
+    return job, is_new
+
+
 def ingest_job_record(
     db: Session,
     record: NormalizedJobRecord,

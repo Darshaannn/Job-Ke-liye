@@ -457,6 +457,52 @@ export async function parseResumeFile(file: File): Promise<{
   return res.json();
 }
 
+export interface PlatformData {
+  id: number;
+  platform_id: string;
+  name: string;
+  website: string;
+  priority: "primary" | "secondary";
+  supported_methods: string[];
+  enabled: boolean;
+  connection_status: string;
+  available_mode: string;
+  direct_search_available: boolean;
+  last_attempted_search: string | null;
+  last_successful_search: string | null;
+  genuine_internships_retrieved: number;
+  relevant_matches_count: number;
+  last_failure_reason: string | null;
+  assisted_search_url: string;
+  assisted_search_query: string;
+}
+
+export function fetchPlatforms(): Promise<PlatformData[]> {
+  return apiFetch<PlatformData[]>("/api/v1/platforms");
+}
+
+export function togglePlatform(platformId: string, enabled: boolean): Promise<{ platform_id: string; enabled: boolean }> {
+  return apiFetch(`/api/v1/platforms/${platformId}/toggle`, {
+    method: "POST",
+    body: JSON.stringify({ enabled }),
+  });
+}
+
+export function startPlatformSearch(payload: {
+  platform_ids: string[];
+  use_saved_preferences?: boolean;
+  retrieval_methods?: string[];
+}): Promise<{ task_id: number; status: string; platform_ids: string[] }> {
+  return apiFetch("/api/v1/discovery/platform-search", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function revokeGmail(): Promise<{ status: string }> {
+  return apiFetch("/api/v1/oauth/gmail/revoke", { method: "POST" });
+}
+
 export function fetchAnalytics(): Promise<AnalyticsSummary> {
   return apiFetch<AnalyticsSummary>("/api/v1/analytics/summary");
 }

@@ -174,9 +174,16 @@ def evaluate_eligibility(
     is_mumbai = bool(re.search(r"\b(mumbai|navi mumbai|thane)\b", loc))
     is_other_india = bool(re.search(r"\b(bengaluru|bangalore|delhi|hyderabad|pune|gurugram|gurgaon|noida|chennai|kolkata|ahmedabad)\b", loc))
     is_explicit_india = bool(re.search(r"\b(india)\b", loc)) or scope == "remote_india" or job.country_eligibility == "India"
-    is_remote_context = "remote" in loc or "remote" in title_lower or scope in {"remote_india", "international_remote_india_eligible", "anywhere", "worldwide"} or work_arr == "remote"
+    is_remote_context = (
+        "remote" in loc
+        or "work from home" in loc
+        or "wfh" in loc
+        or "remote" in title_lower
+        or scope in {"remote_india", "international_remote_india_eligible", "anywhere", "worldwide"}
+        or work_arr == "remote"
+    )
 
-    # Evaluate Allowed Locations Preference if specified
+    # Evaluate Allowed Locations Preference if specified (Three-state: PASS / FAIL / UNKNOWN)
     if allowed_locations:
         loc_pref_matched = False
         allowed_set = set(allowed_locations)
@@ -184,7 +191,7 @@ def evaluate_eligibility(
         # Check Mumbai Onsite / Hybrid
         if ("mumbai_onsite" in allowed_set or "mumbai_hybrid" in allowed_set) and is_mumbai:
             loc_pref_matched = True
-        
+
         # Check Remote India
         if "remote_india" in allowed_set and (scope == "remote_india" or (is_remote_context and (is_explicit_india or is_mumbai or is_other_india))):
             loc_pref_matched = True
@@ -194,9 +201,13 @@ def evaluate_eligibility(
             if scope == "international_remote_india_eligible" or (is_remote_context and (job.country_eligibility == "Worldwide" or "worldwide" in loc or "anywhere" in loc)):
                 loc_pref_matched = True
 
-        # Enforce location preference match: if none of the allowed criteria matched, exclude the role
         if not loc_pref_matched:
-            exclusions.append(f"Location '{job.location_text}' does not match candidate's selected allowed location preferences ({', '.join(allowed_locations)})")
+            if (is_other_india and not is_remote_context) or (confirmed_incompatible and not is_explicit_india):
+                exclusions.append(f"Location '{job.location_text}' does not match candidate's selected city/remote preferences ({', '.join(allowed_locations)})")
+            elif loc in {"unknown", "", "remote", "work from home", "wfh"} or (is_remote_context and not is_explicit_india):
+                unknowns.append(f"Location or country eligibility for '{job.location_text}' is unverified; manual review required")
+            else:
+                exclusions.append(f"Location '{job.location_text}' does not match candidate's selected city/remote preferences ({', '.join(allowed_locations)})")
 
 
     # Country & Geography gates

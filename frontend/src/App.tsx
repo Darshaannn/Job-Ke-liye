@@ -40,6 +40,7 @@ import {
   MatchItem,
   MatchDiagnosticsData,
   OutreachDraftData,
+  PlatformData,
   PreferencesData,
   ProfileData,
   SourceItem,
@@ -70,6 +71,7 @@ import {
   fetchOnboardingStatus,
   fetchOutreachDrafts,
   fetchPackages,
+  fetchPlatforms,
   fetchPreferences,
   fetchProfile,
   fetchQueueMatches,
@@ -77,6 +79,9 @@ import {
   fetchTrackerItems,
   fetchReminders,
   updateReminderStatus,
+  togglePlatform,
+  startPlatformSearch,
+  revokeGmail,
   fetchSchedulerSettings,
   updateSchedulerSettings,
   FollowUpReminderData,
@@ -165,6 +170,7 @@ export default function App() {
   const [profile, setProfile] = useState<ProfileData | null>(null);
   const [prefs, setPrefs] = useState<PreferencesData | null>(null);
   const [sources, setSources] = useState<SourceItem[]>([]);
+  const [platforms, setPlatforms] = useState<PlatformData[]>([]);
   const [aiStatus, setAiStatus] = useState<{ default_provider: string; groq_configured: boolean; groq_models: string[] } | null>(null);
   const [groqTestMsg, setGroqTestMsg] = useState<string | null>(null);
   const [facts, setFacts] = useState<FactItem[]>([]);
@@ -176,7 +182,7 @@ export default function App() {
   const [trackerItems, setTrackerItems] = useState<TrackerItemData[]>([]);
 
   // Inbox & Filter state
-  const [inboxFilter, setInboxFilter] = useState<string>("all_vacancies");
+  const [inboxFilter, setInboxFilter] = useState<string>("recommended");
   const [inboxSourceFilter, setInboxSourceFilter] = useState<string>("");
   const [inboxSortBy, setInboxSortBy] = useState<string>("fit_score");
   const [selectedMatchIds, setSelectedMatchIds] = useState<number[]>([]);
@@ -355,15 +361,16 @@ export default function App() {
     try {
       const ob = await fetchOnboardingStatus();
       setOnboardingDone(ob.completed);
-      const [s, mRes, qItems, p, f, a, pr, src, ai, pkgs, comps, drafts, trk, rems, sched, activeTaskRes, rVers, aBank, gStat, aiSet] = await Promise.all([
+      const [s, mRes, qItems, p, f, a, pr, src, plats, ai, pkgs, comps, drafts, trk, rems, sched, activeTaskRes, rVers, aBank, gStat, aiSet] = await Promise.all([
         fetchDashboardSummary(),
-        fetchMatches({ page: 1, page_size: 25 }),
+        fetchMatches({ eligibility: "eligible", decision: "none", page: 1, page_size: 25 }),
         fetchQueueMatches(),
         fetchProfile(),
         fetchFacts(),
         fetchAnalytics(),
         fetchPreferences(),
         fetchSources(),
+        fetchPlatforms().catch(() => []),
         fetchAiStatus(),
         fetchPackages(),
         fetchCompanies(),
@@ -398,6 +405,7 @@ export default function App() {
       setAnalytics(a);
       setPrefs(pr);
       setSources(src);
+      setPlatforms(plats);
       setAiStatus(ai);
       setPackages(pkgs);
       setCompanies(comps);
@@ -1041,7 +1049,7 @@ export default function App() {
                     }}
                   >
                     <Play size={16} />
-                    <span>Run Multi-Company ATS Discovery</span>
+                    <span>Find Internships</span>
                   </button>
                   <button
                     onClick={() => {
@@ -1113,14 +1121,34 @@ export default function App() {
               <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 24 }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 16 }}>
                   <div>
-                    <h2 style={{ fontSize: 20, fontWeight: 700, margin: "0 0 6px 0" }}>Automatic Multi-Company Discovery</h2>
+                    <h2 style={{ fontSize: 20, fontWeight: 700, margin: "0 0 6px 0" }}>Internship Discovery</h2>
                     <p style={{ color: C.muted, fontSize: 14, margin: 0 }}>
-                      Scan genuine public job listings across verified Greenhouse, Lever, and Ashby boards simultaneously.
+                      Select job platforms to search via authorized email alerts or assisted manual search.
                     </p>
                   </div>
-                  <div style={{ display: "flex", gap: 12 }}>
+                  <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
                     <button
-                      onClick={handleStartAutomaticDiscovery}
+                      onClick={async () => {
+                        const selectedIds = platforms.filter((p) => p.enabled).map((p) => p.platform_id);
+                        if (selectedIds.length === 0) {
+                          alert("Select at least one platform to start discovery.");
+                          return;
+                        }
+                        setScanning(true);
+                        setScanMessage(`Starting platform discovery for: ${selectedIds.join(", ")}...`);
+                        try {
+                          const res = await startPlatformSearch({
+                            platform_ids: selectedIds,
+                            use_saved_preferences: true,
+                            retrieval_methods: ["email_alerts"],
+                          });
+                          setActiveTaskId(res.task_id);
+                          setActiveTaskStatus(res.status);
+                        } catch (err) {
+                          setScanMessage("Discovery failed: " + (err instanceof Error ? err.message : String(err)));
+                          setScanning(false);
+                        }
+                      }}
                       disabled={scanning}
                       style={{
                         display: "flex",
@@ -1130,14 +1158,14 @@ export default function App() {
                         color: "#fff",
                         border: "none",
                         borderRadius: 6,
-                        padding: "10px 20px",
+                        padding: "10px 18px",
                         fontWeight: 600,
-                        fontSize: 14,
+                        fontSize: 13,
                         cursor: scanning ? "not-allowed" : "pointer",
                       }}
                     >
-                      <Play size={16} />
-                      <span>{scanning ? "Scanning Sources..." : "Start Automatic Discovery"}</span>
+                      <Play size={15} />
+                      <span>{scanning ? "Discovering..." : "Start Discovery"}</span>
                     </button>
                     {scanning && (
                       <button
@@ -1152,14 +1180,50 @@ export default function App() {
                           borderRadius: 6,
                           padding: "10px 16px",
                           fontWeight: 600,
-                          fontSize: 14,
+                          fontSize: 13,
                           cursor: "pointer",
                         }}
                       >
-                        <Square size={16} />
-                        <span>Cancel Scan</span>
+                        <Square size={15} />
+                        <span>Stop Discovery</span>
                       </button>
                     )}
+                    <button
+                      onClick={async () => {
+                        const selectedIds = platforms.filter((p) => p.enabled).map((p) => p.platform_id);
+                        if (selectedIds.length === 0) {
+                          alert("Select at least one platform.");
+                          return;
+                        }
+                        setScanning(true);
+                        setScanMessage(`Syncing job alerts for: ${selectedIds.join(", ")}...`);
+                        try {
+                          const res = await startPlatformSearch({
+                            platform_ids: selectedIds,
+                            use_saved_preferences: true,
+                            retrieval_methods: ["email_alerts"],
+                          });
+                          setActiveTaskId(res.task_id);
+                          setActiveTaskStatus(res.status);
+                        } catch (err) {
+                          setScanMessage("Alert sync failed: " + (err instanceof Error ? err.message : String(err)));
+                          setScanning(false);
+                        }
+                      }}
+                      disabled={scanning}
+                      style={{
+                        backgroundColor: "#27272a",
+                        color: C.text,
+                        border: `1px solid ${C.border}`,
+                        borderRadius: 6,
+                        padding: "10px 14px",
+                        fontWeight: 600,
+                        fontSize: 13,
+                        cursor: scanning ? "not-allowed" : "pointer",
+                      }}
+                    >
+                      Sync Job Alerts
+                    </button>
                   </div>
                 </div>
 
@@ -1200,42 +1264,48 @@ export default function App() {
                 )}
               </div>
 
-              {/* Verified Sources Directory */}
+              {/* Platform Directory */}
               <div style={{ backgroundColor: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: 20 }}>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16, flexWrap: "wrap", gap: 12 }}>
                   <div>
-                    <h3 style={{ fontSize: 16, fontWeight: 600, margin: 0 }}>Verified Company Sources Directory ({sources.length})</h3>
+                    <h3 style={{ fontSize: 16, fontWeight: 600, margin: 0 }}>Job Platforms ({platforms.length})</h3>
                     <p style={{ fontSize: 12, color: C.muted, margin: "4px 0 0 0" }}>
-                      Continuously monitored ATS endpoints for software & AI engineering internships and entry-level positions.
+                      Select platforms to search via authorized email alerts or assisted manual search.
                     </p>
                   </div>
-                  <button
-                    onClick={() => setShowAddSourceModal(true)}
-                    style={{
-                      padding: "6px 14px",
-                      backgroundColor: C.indigo,
-                      color: "#fff",
-                      border: "none",
-                      borderRadius: 6,
-                      fontSize: 12,
-                      fontWeight: 600,
-                      cursor: "pointer",
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 6,
-                    }}
-                  >
-                    + Find New Company Sources
-                  </button>
+                  <div style={{ display: "flex", gap: 8 }}>
+                    <button
+                      onClick={async () => {
+                        for (const p of platforms) {
+                          if (!p.enabled) await togglePlatform(p.platform_id, true);
+                        }
+                        await loadAll();
+                      }}
+                      style={{ padding: "6px 12px", backgroundColor: "#27272a", color: C.text, border: `1px solid ${C.border}`, borderRadius: 6, fontSize: 12, cursor: "pointer" }}
+                    >
+                      Select All
+                    </button>
+                    <button
+                      onClick={async () => {
+                        for (const p of platforms) {
+                          if (p.enabled) await togglePlatform(p.platform_id, false);
+                        }
+                        await loadAll();
+                      }}
+                      style={{ padding: "6px 12px", backgroundColor: "#27272a", color: C.muted, border: `1px solid ${C.border}`, borderRadius: 6, fontSize: 12, cursor: "pointer" }}
+                    >
+                      Deselect All
+                    </button>
+                  </div>
                 </div>
 
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))", gap: 14 }}>
-                  {sources.map((s) => (
+                  {platforms.map((p) => (
                     <div
-                      key={s.id}
+                      key={p.platform_id}
                       style={{
                         backgroundColor: "#09090b",
-                        border: `1px solid ${C.border}`,
+                        border: `1px solid ${p.enabled ? C.indigo : C.border}`,
                         borderRadius: 6,
                         padding: 14,
                         display: "flex",
@@ -1245,53 +1315,63 @@ export default function App() {
                     >
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
                         <div>
-                          <div style={{ fontWeight: 700, fontSize: 14, color: C.text }}>{s.company_name || s.board_identifier}</div>
-                          <div style={{ fontSize: 11, color: C.muted }}>
-                            ATS: <span style={{ textTransform: "capitalize", color: "#38bdf8" }}>{s.name}</span> | Board: <code style={{ color: "#d4d4d8" }}>{s.board_identifier}</code>
+                          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                            <span style={{ fontWeight: 700, fontSize: 15, color: C.text }}>{p.name}</span>
+                            <span style={{ fontSize: 10, padding: "2px 6px", borderRadius: 4, backgroundColor: p.priority === "primary" ? "#6366f122" : "#27272a", color: p.priority === "primary" ? C.indigo : C.muted, textTransform: "uppercase", fontWeight: 600 }}>
+                              {p.priority}
+                            </span>
                           </div>
+                          <div style={{ fontSize: 11, color: C.muted, marginTop: 2 }}>{p.website}</div>
                         </div>
                         <input
                           type="checkbox"
-                          title="Enable / Disable background scanning for this company"
-                          checked={s.enabled}
+                          checked={p.enabled}
                           onChange={async (e) => {
-                            await upsertSource({
-                              name: s.name,
-                              board_identifier: s.board_identifier,
-                              company_name: s.company_name || undefined,
-                              careers_url: s.careers_url || undefined,
-                              enabled: e.target.checked,
-                            });
+                            await togglePlatform(p.platform_id, e.target.checked);
                             await loadAll();
                           }}
-                          style={{ cursor: "pointer", width: 16, height: 16 }}
+                          style={{ cursor: "pointer", width: 18, height: 18 }}
                         />
                       </div>
 
-                      {/* Source Relevance Information */}
-                      <div style={{ fontSize: 11, color: "#a1a1aa", lineHeight: 1.4, backgroundColor: "#18181b", padding: 8, borderRadius: 4 }}>
-                        <div><strong>Monitored for:</strong> AI/ML, Full-Stack, Backend, SDE, Data internships</div>
-                        <div style={{ marginTop: 2 }}><strong>Scope:</strong> Remote India / Global APAC eligible</div>
+                      <div style={{ fontSize: 11, backgroundColor: "#18181b", padding: 8, borderRadius: 4, display: "flex", flexDirection: "column", gap: 4 }}>
+                        <div>
+                          <span style={{ color: C.muted }}>Mode: </span>
+                          <span style={{ color: p.connection_status === "connected" ? C.green : C.amber, fontWeight: 600 }}>
+                            {p.available_mode}
+                          </span>
+                        </div>
+                        <div style={{ color: C.muted }}>
+                          Retrieved: <strong style={{ color: C.text }}>{p.genuine_internships_retrieved}</strong> | Relevant: <strong style={{ color: C.green }}>{p.relevant_matches_count}</strong>
+                        </div>
+                        {p.last_failure_reason && (
+                          <div style={{ color: C.amber, fontSize: 10 }}>{p.last_failure_reason}</div>
+                        )}
                       </div>
 
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 11 }}>
-                        {s.careers_url ? (
-                          <a href={s.careers_url} target="_blank" rel="noreferrer" style={{ color: C.indigo, display: "flex", alignItems: "center", gap: 4, textDecoration: "none" }}>
-                            <span>Official Careers Page</span>
-                            <ExternalLink size={10} />
-                          </a>
-                        ) : (
-                          <span style={{ color: C.muted }}>Permitted Public ATS API</span>
-                        )}
-                        <span style={{
-                          color: s.last_success_at ? C.green : (s.verification_status ? C.amber : C.muted),
-                          fontSize: 10,
-                          fontWeight: 600,
-                          padding: "2px 6px",
-                          borderRadius: 4,
-                          backgroundColor: s.last_success_at ? "#22c55e15" : "#eab30815",
-                        }}>
-                          {s.last_success_at ? "Active & Verified" : (s.verification_status ? `${s.verification_status} (${s.last_vacancy_count ?? 0})` : "Pending Scan")}
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "auto" }}>
+                        <a
+                          href={p.assisted_search_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          style={{
+                            padding: "5px 10px",
+                            backgroundColor: "#27272a",
+                            color: "#38bdf8",
+                            borderRadius: 4,
+                            fontSize: 11,
+                            fontWeight: 600,
+                            textDecoration: "none",
+                            display: "flex",
+                            alignItems: "center",
+                            gap: 4,
+                          }}
+                        >
+                          <span>Open Platform Search</span>
+                          <ExternalLink size={11} />
+                        </a>
+                        <span style={{ fontSize: 10, color: C.muted }}>
+                          {p.last_successful_search ? `Synced ${new Date(p.last_successful_search).toLocaleDateString()}` : "Not synced yet"}
                         </span>
                       </div>
                     </div>

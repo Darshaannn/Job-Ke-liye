@@ -42,36 +42,17 @@ VERIFIED_SOURCES = [
 
 
 def seed_sources() -> None:
+    """Legacy company ATS seeding is retired. Keep existing records archived and disabled."""
     session_factory = get_session_factory()
     with session_factory() as db:
-        for ats, token, name, careers_url, enabled in VERIFIED_SOURCES:
+        for ats, token, name, careers_url, _enabled in VERIFIED_SOURCES:
             source_key = f"{ats}:{token}"
             existing = db.scalar(select(Source).where(Source.name == source_key))
-            if existing is None:
-                # Also check old-style name
-                existing_old = db.scalar(select(Source).where(Source.name == ats, Source.board_identifier == token))
-                if existing_old:
-                    existing_old.name = source_key
-                    existing_old.company_name = name
-                    existing_old.careers_url = careers_url
-                    existing_old.enabled = enabled
-                    continue
-                db.add(
-                    Source(
-                        name=source_key,
-                        board_identifier=token,
-                        company_name=name,
-                        careers_url=careers_url,
-                        enabled=enabled,
-                    )
-                )
-            else:
-                existing.board_identifier = token
-                existing.company_name = name
-                existing.careers_url = careers_url
-                existing.enabled = enabled
+            if existing is not None:
+                existing.enabled = False
+                existing.is_archived = True
         db.commit()
-        print("Successfully seeded verified sources.")
+        print("Legacy company ATS sources verified as disabled/archived.")
 
 
 if __name__ == "__main__":

@@ -22,6 +22,27 @@ class Source(Base):
     last_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_vacancy_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     verification_notes: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    is_archived: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+
+class Platform(Base):
+    __tablename__ = "platforms"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    platform_id: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    website: Mapped[str] = mapped_column(String(500), nullable=False)
+    priority: Mapped[str] = mapped_column(String(32), nullable=False, default="primary")
+    supported_methods_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    connection_status: Mapped[str] = mapped_column(String(64), nullable=False, default="assisted_only")
+    last_attempted_search: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_successful_search: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    genuine_internships_retrieved: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    relevant_matches_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_failure_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
 
 class JobOccurrence(Base):
