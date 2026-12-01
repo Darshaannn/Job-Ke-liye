@@ -1156,50 +1156,41 @@ def ingest_email_job_alert(
     db: Session = Depends(get_db),
     enc: EncryptionService = Depends(get_encryption_service),
 ) -> dict[str, object]:
-    """Parse a job alert email and ingest as a normalized vacancy into discovery & matching pipeline."""
+    """Parse a job alert email (multi-listing) and ingest normalized vacancies into discovery & matching pipeline."""
+    from app.services.alert_parser import parse_job_alert_email_multi
+    from app.services import matching_service
+
     subject = payload.get("subject", "")
     body = payload.get("body", "")
     sender = payload.get("sender", "")
+    platform_hint = payload.get("platform_id") or None
 
-    parsed = email_service.parse_job_alert_email(subject, body, sender)
-    if not parsed:
-        return {"status": "skipped", "reason": "No relevant job alert keywords detected"}
-
-    # Ingest through the unified manual/alert pipeline
-    from app.services.discovery_service import ManualJobImport, import_manual_job
-    from app.services import matching_service
-
-    # Use cryptographic SHA-256 for persistent deduplication
-    url_val = str(parsed.get("apply_url") or "")
-    stable_ext_id = f"alert-{hashlib.sha256((subject + '|' + url_val).encode('utf-8')).hexdigest()[:16]}"
-    job_data = ManualJobImport(
-        source_name=str(parsed["provider"]),
-        external_job_id=stable_ext_id,
-        company_name=str(parsed["company"]),
-        title=str(parsed["title"]),
-        location_text=str(parsed["location"]),
-        remote_scope=str(parsed["remote_scope"]),
-        employment_type=str(parsed.get("employment_type") or "internship"),
-        stipend_min=parsed["stipend_min"] if isinstance(parsed["stipend_min"], int) else None,
-        stipend_currency="INR" if parsed["stipend_min"] else None,
-        stipend_period=str(parsed.get("stipend_period") or "unknown"),
-        apply_url=url_val,
-        description_text=str(parsed["description"]),
+    vacancies = parse_job_alert_email_multi(
+        subject=subject,
+        body_text=body,
+        sender=sender,
+        platform_hint=platform_hint,
     )
-    job_out = import_manual_job(db, job_data)
+    if not vacancies:
+        return {"status": "skipped", "reason": "No relevant job alert listings detected", "ingested_count": 0}
 
-    job_row = db.get(Job, job_out.id)
-    if job_row:
-        match_out = matching_service.score_job_for_profile(db, enc, job_row)
-        return {
-            "status": "ingested",
-            "job_id": job_out.id,
-            "title": job_out.title,
-            "company": job_out.company_name,
-            "eligibility": match_out.eligibility_status.value,
-            "fit_score": match_out.fit_score,
-        }
-    return {"status": "error", "reason": "Job ingestion failed"}
+    ingested_ids: list[int] = []
+    for v in vacancies:
+        rec = discovery_service.convert_parsed_vacancy_to_normalized_record(v)
+        if rec is None:
+            continue
+        job, _is_new = discovery_service.ingest_normalized_job(
+            db, rec, source_platform=v.source_platform, retrieval_method="manual_alert_import"
+        )
+        matching_service.score_job_for_profile(db, enc, job)
+        ingested_ids.append(job.id)
+
+    db.commit()
+    return {
+        "status": "ingested",
+        "ingested_count": len(ingested_ids),
+        "job_ids": ingested_ids,
+    }
 
 
 @api_router.post("/applications/execute", response_model=application_service.ApplicationExecuteResult)
@@ -2421,6 +2412,8 @@ class PlatformSearchRequest(BaseModel):
     platform_ids: list[str]
     use_saved_preferences: bool = True
     retrieval_methods: list[str] = ["email_alerts"]
+    lookback_days: int = 7
+    label_ids: list[str] | None = None
 
 
 @api_router.get("/platforms")
@@ -2484,7 +2477,8 @@ def start_platform_search(
     req_set = sorted(set(payload.platform_ids))
     for t in active_tasks:
         try:
-            t_data = json.loads(t.payload_json or "{}")
+            t_raw = json.loads(t.payload_json or "{}")
+            t_data = t_raw.get("request", t_raw)
             if sorted(set(t_data.get("platform_ids", []))) == req_set:
                 return {
                     "task_id": t.id,
@@ -2494,12 +2488,14 @@ def start_platform_search(
         except Exception:
             pass
 
-    task_payload = {
+    req_payload = {
         "platform_ids": req_set,
         "use_saved_preferences": payload.use_saved_preferences,
         "retrieval_methods": payload.retrieval_methods,
+        "lookback_days": payload.lookback_days,
+        "label_ids": payload.label_ids,
     }
-    task = discovery_service.enqueue_task(db, "platform_search", json.dumps(task_payload))
+    task = discovery_service.enqueue_task(db, "platform_search", json.dumps({"request": req_payload, "progress": {}}))
     db.commit()
     return {
         "task_id": task.id,

@@ -492,6 +492,8 @@ export function startPlatformSearch(payload: {
   platform_ids: string[];
   use_saved_preferences?: boolean;
   retrieval_methods?: string[];
+  lookback_days?: number;
+  label_ids?: string[];
 }): Promise<{ task_id: number; status: string; platform_ids: string[] }> {
   return apiFetch("/api/v1/discovery/platform-search", {
     method: "POST",

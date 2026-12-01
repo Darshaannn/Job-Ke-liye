@@ -299,8 +299,9 @@ def parse_job_alert_email_multi(
     if not blocks:
         blocks = [f"{subject}\n{body_text}".strip()]
 
+    used_urls: set[str] = set()
     vacancies: list[ParsedVacancy] = []
-    for idx, block in enumerate(blocks):
+    for block in blocks:
         combined = f"{subject}\n{block}" if len(blocks) == 1 else block
         title: str | None = None
         employer: str | None = None
@@ -320,12 +321,30 @@ def parse_job_alert_email_multi(
             continue
 
         low_block = combined.lower()
-        emp_type = "internship" if ("intern" in low_block or "stipend" in low_block) else "unknown"
+        is_intern = bool(re.search(r"\b(intern|internship|internships)\b", low_block)) or "stipend" in low_block
+        emp_type = "internship" if is_intern else "unknown"
         s_min, s_max, currency, period = _extract_stipend(combined)
         loc, arr = _extract_location_and_arrangement(combined)
 
-        # Match a URL to this block if available
-        block_url = links[idx][0] if idx < len(links) else (links[0][0] if len(links) == 1 else None)
+        # Match a URL to this specific listing block by employer/title/anchor-text/URL slug
+        block_url: str | None = None
+        emp_slug = re.sub(r"[^a-z0-9]", "", (employer or "").lower())
+        title_words = [w for w in re.findall(r"[a-z0-9]+", title.lower()) if len(w) > 3]
+        for href, anchor in links:
+            if href in used_urls:
+                continue
+            low_href = href.lower()
+            low_anchor = anchor.lower()
+            if (emp_slug and emp_slug in re.sub(r"[^a-z0-9]", "", low_href)) or (
+                emp_slug and emp_slug in re.sub(r"[^a-z0-9]", "", low_anchor)
+            ) or any(w in low_href or w in low_anchor for w in title_words):
+                block_url = href
+                used_urls.add(href)
+                break
+        if block_url is None and len(links) == 1 and len(blocks) == 1 and links[0][0] not in used_urls:
+            block_url = links[0][0]
+            used_urls.add(block_url)
+
         ext_id = _extract_posting_id(block_url)
 
         vacancies.append(

@@ -178,3 +178,85 @@ def test_unified_mapping_preserves_unknowns_and_rejects_missing_identity():
     assert rec.description_text == "Analyze data"
     assert rec.original_posting_url == "https://www.naukri.com/job-listings-12345"
     assert rec.posted_at is None
+
+
+def test_internal_communications_not_classified_as_internship():
+    vacancies = parse_job_alert_email_multi(
+        subject="New Opening",
+        body_text="Internal Communications Specialist at CorpX in Mumbai",
+        sender="Naukri <alerts@naukri.com>",
+    )
+    assert len(vacancies) == 1
+    assert vacancies[0].employment_type == "unknown"
+
+
+def test_manual_multi_listing_alert_ingest_endpoint(client: TestClient, db_session: Session):
+    headers = _auth(client)
+    resp = client.post(
+        "/api/v1/email/alerts/ingest",
+        headers=headers,
+        json={
+            "subject": "Internshala Alerts",
+            "sender": "alerts@internshala.com",
+            "body": (
+                "Python Intern at AlphaTech - ₹15,000/month in Mumbai\n\n"
+                "ML Intern at BetaAI - ₹20,000/month Remote"
+            ),
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["status"] == "ingested"
+    assert data["ingested_count"] == 2
+
+
+def test_same_account_vs_different_account_refresh_token_isolation(db_session: Session, monkeypatch: pytest.MonkeyPatch):
+    enc = EncryptionService(_FakeKeyring(), auto_provision=False)
+    monkeypatch.setattr("app.core.encryption.OSKeyringAdapter", lambda: _FakeKeyring())
+
+    # Seed existing connection for user1@gmail.com with refresh_token "rt-user1"
+    conn = OAuthConnection(
+        provider="gmail",
+        account_email="user1@gmail.com",
+        scopes="https://www.googleapis.com/auth/gmail.readonly",
+        encrypted_tokens=enc.encrypt(json.dumps({"access_token": "at-1", "refresh_token": "rt-user1"})),
+        revoked=False,
+    )
+    db_session.add(conn)
+    db_session.commit()
+
+    # Mock Google token + userinfo for user2@gmail.com WITHOUT refresh_token
+    class _MockResp:
+        def __init__(self, status_code: int, payload: dict):
+            self.status_code = status_code
+            self._payload = payload
+            self.text = json.dumps(payload)
+
+        def json(self):
+            return self._payload
+
+    class _MockClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def post(self, url, data=None, **kwargs):
+            return _MockResp(200, {"access_token": "at-user2", "expires_in": 3600, "scope": "https://www.googleapis.com/auth/gmail.readonly"})
+
+        def get(self, url, headers=None, **kwargs):
+            return _MockResp(200, {"email": "user2@gmail.com"})
+
+    monkeypatch.setattr("httpx.Client", _MockClient)
+    email_service._OAUTH_PENDING_STATES["st-u2"] = ("ver", datetime.now(UTC) + timedelta(minutes=5))
+    res = email_service.exchange_gmail_code(db_session, "code-u2", "st-u2")
+    assert res["account_email"] == "user2@gmail.com"
+
+    updated = db_session.query(OAuthConnection).filter_by(provider="gmail").one()
+    toks = json.loads(enc.decrypt(updated.encrypted_tokens or ""))
+    # Must NOT inherit user1's refresh token
+    assert toks.get("refresh_token") is None

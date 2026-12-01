@@ -321,9 +321,12 @@ def execute_platform_search_sync(task_id: int) -> dict:
         if not task:
             return {"status": "error", "message": "Task not found"}
 
-        payload = json.loads(task.payload_json or "{}")
+        raw_payload = json.loads(task.payload_json or "{}")
+        payload = raw_payload.get("request", raw_payload)
         selected_platforms: list[str] = payload.get("platform_ids", [])
         retrieval_methods: list[str] = payload.get("retrieval_methods", ["email_alerts"])
+        lookback_days: int = int(payload.get("lookback_days", 7) or 7)
+        label_ids: list[str] | None = payload.get("label_ids")
 
         if not is_discovery_active(db):
             task.status = "cancelled"
@@ -378,34 +381,71 @@ def execute_platform_search_sync(task_id: int) -> dict:
                     progress["blocked_platforms"].append({"platform_id": pid, "reason": msg})
                 else:
                     try:
-                        sync_res = email_service.sync_gmail_job_alerts(db, [pid])
-                        raw_alerts = sync_res.get("vacancies", []) if isinstance(sync_res, dict) else []
-                        alerts = raw_alerts if isinstance(raw_alerts, list) else []
-                        for alert in alerts:
-                            rec = discovery_service.convert_parsed_vacancy_to_normalized_record(alert)
-                            if rec is None:
+                        sync_res = email_service.sync_gmail_job_alerts(
+                            db, [pid], lookback_days=lookback_days, label_ids=label_ids
+                        )
+                        raw_batches = sync_res.get("message_batches", []) if isinstance(sync_res, dict) else []
+                        batches = raw_batches if isinstance(raw_batches, list) else []
+                        raw_meta = sync_res.get("sync_state_meta", {}) if isinstance(sync_res, dict) else {}
+                        sync_meta = raw_meta.get(pid, {}) if isinstance(raw_meta, dict) else {}
+                        pid_failed = bool(sync_meta.get("failed", False))
+
+                        for batch in batches:
+                            if not isinstance(batch, dict):
                                 continue
-                            job, is_new = discovery_service.ingest_normalized_job(
-                                db, rec, source_platform=pid, retrieval_method="email_alerts"
+                            try:
+                                with db.begin_nested():
+                                    raw_vacs = batch.get("vacancies", [])
+                                    for alert in (raw_vacs if isinstance(raw_vacs, list) else []):
+                                        rec = discovery_service.convert_parsed_vacancy_to_normalized_record(alert)
+                                        if rec is None:
+                                            continue
+                                        job, is_new = discovery_service.ingest_normalized_job(
+                                            db, rec, source_platform=pid, retrieval_method="email_alerts"
+                                        )
+                                        if is_new:
+                                            progress["genuine_listings_retrieved"] += 1
+                                            if job.employment_type == "internship":
+                                                plat.genuine_internships_retrieved += 1
+                                            match_res = matching_service.score_job_for_profile(db, enc, job)
+                                            if match_res.eligibility_status.value == "eligible":
+                                                progress["recommended"] += 1
+                                                progress["relevant_internships"] += 1
+                                                plat.relevant_matches_count += 1
+                                            elif match_res.eligibility_status.value == "review":
+                                                progress["needs_review"] += 1
+                                                progress["relevant_internships"] += 1
+                                                plat.relevant_matches_count += 1
+                                            else:
+                                                progress["excluded"] += 1
+                                        else:
+                                            progress["duplicates"] += 1
+                                    email_service.mark_gmail_message_processed(
+                                        db,
+                                        account_email=str(batch.get("account_email", "")),
+                                        platform_id=pid,
+                                        gmail_message_id=str(batch.get("message_id", "")),
+                                        gmail_thread_id=str(batch.get("thread_id", "") or ""),
+                                        received_at=batch.get("received_at"),
+                                    )
+                            except Exception as msg_exc:
+                                pid_failed = True
+                                progress["errors"].append(f"{pid} message {batch.get('message_id')} ingestion failed: {msg_exc}")
+
+                        if sync_meta.get("sync_state_id"):
+                            email_service.finalize_gmail_sync_state(
+                                db,
+                                sync_state_id=int(sync_meta["sync_state_id"]),
+                                next_page_token=sync_meta.get("next_page_token"),
+                                checkpoint_ts=int(sync_meta.get("checkpoint_ts") or 0),
+                                failed=pid_failed,
+                                error_msg=sync_meta.get("error"),
                             )
-                            if is_new:
-                                progress["genuine_listings_retrieved"] += 1
-                                plat.genuine_internships_retrieved += 1
-                                match_res = matching_service.score_job_for_profile(db, enc, job)
-                                if match_res.eligibility_status.value == "eligible":
-                                    progress["recommended"] += 1
-                                    progress["relevant_internships"] += 1
-                                    plat.relevant_matches_count += 1
-                                elif match_res.eligibility_status.value == "review":
-                                    progress["needs_review"] += 1
-                                    progress["relevant_internships"] += 1
-                                    plat.relevant_matches_count += 1
-                                else:
-                                    progress["excluded"] += 1
-                            else:
-                                progress["duplicates"] += 1
-                        plat.last_successful_search = now
-                        plat.last_failure_reason = None
+                        if not pid_failed:
+                            plat.last_successful_search = now
+                            plat.last_failure_reason = None
+                        else:
+                            plat.last_failure_reason = sync_meta.get("error") or "Partial ingestion failure"
                     except Exception as exc:
                         err_msg = f"{plat.name} alert sync error: {exc}"
                         plat.last_failure_reason = err_msg
@@ -424,10 +464,24 @@ def execute_platform_search_sync(task_id: int) -> dict:
             db.commit()
 
         progress["current_platform"] = None
-        task.status = "completed"
+        if len(progress["blocked_platforms"]) == len(selected_platforms) and selected_platforms:
+            task.status = "blocked"
+            progress["outcome"] = "blocked"
+        elif progress["errors"] and progress["genuine_listings_retrieved"] == 0:
+            task.status = "failed"
+            progress["outcome"] = "failed"
+        elif progress["errors"]:
+            task.status = "completed"
+            progress["outcome"] = "partial"
+        elif progress["genuine_listings_retrieved"] == 0:
+            task.status = "completed"
+            progress["outcome"] = "completed_no_results"
+        else:
+            task.status = "completed"
+            progress["outcome"] = "completed"
         task.payload_json = json.dumps({"request": payload, "progress": progress})
         db.commit()
-        return {"status": "completed", **progress}
+        return {"status": task.status, **progress}
 
 
 async def background_worker_loop():

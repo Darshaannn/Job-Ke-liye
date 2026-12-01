@@ -260,10 +260,16 @@ def exchange_gmail_code(db: Session, code: str, state: str) -> dict[str, object]
     if not user_email:
         raise RuntimeError("Could not verify connected Gmail account email from Google userinfo.")
 
-    # Encrypt OAuth tokens before storing; preserve existing refresh_token if omitted
+    # Encrypt OAuth tokens before storing; preserve existing refresh_token ONLY for the same verified account
     enc = EncryptionService(OSKeyringAdapter(), auto_provision=True)
     conn = db.scalar(select(OAuthConnection).where(OAuthConnection.provider == "gmail"))
-    if not refresh_token and conn and conn.encrypted_tokens and not conn.revoked:
+    if (
+        not refresh_token
+        and conn
+        and conn.account_email == user_email
+        and conn.encrypted_tokens
+        and not conn.revoked
+    ):
         try:
             prev_data = json.loads(enc.decrypt(conn.encrypted_tokens))
             refresh_token = prev_data.get("refresh_token")
@@ -297,13 +303,17 @@ def exchange_gmail_code(db: Session, code: str, state: str) -> dict[str, object]
     return {"status": "connected", "account_email": user_email}
 
 
-def get_valid_gmail_access_token(db: Session) -> str:
-    """Decrypts Gmail tokens and refreshes access_token if expired."""
+def get_valid_gmail_access_token(db: Session, force_refresh: bool = False) -> str:
+    """Decrypts Gmail tokens and refreshes access_token if expired or force_refresh=True."""
     from app.core.encryption import EncryptionService, OSKeyringAdapter
 
     conn = db.scalar(select(OAuthConnection).where(OAuthConnection.provider == "gmail", OAuthConnection.revoked == False))
     if not conn or not conn.encrypted_tokens:
         raise PermissionError("Gmail is not connected.")
+
+    granted_scopes = _normalize_scopes(conn.scopes or "")
+    if "https://www.googleapis.com/auth/gmail.readonly" not in granted_scopes:
+        raise PermissionError("Gmail read-only scope is missing; please reconnect Gmail.")
 
     enc = EncryptionService(OSKeyringAdapter(), auto_provision=True)
     token_data = json.loads(enc.decrypt(conn.encrypted_tokens))
@@ -311,7 +321,7 @@ def get_valid_gmail_access_token(db: Session) -> str:
     refresh_token = token_data.get("refresh_token")
     expires_at_str = token_data.get("expires_at")
 
-    needs_refresh = False
+    needs_refresh = force_refresh
     if not access_token:
         needs_refresh = True
     elif expires_at_str:
@@ -434,9 +444,11 @@ def sync_gmail_job_alerts(
     filter_hash = hashlib.sha256(filter_sig.encode("utf-8")).hexdigest()[:16]
 
     all_vacancies: list[ParsedVacancy] = []
+    message_batches: list[dict[str, object]] = []
     messages_inspected = 0
     messages_processed = 0
     errors: list[str] = []
+    sync_state_meta: dict[str, dict[str, object]] = {}
 
     for pid in selected:
         if pid not in PLATFORM_SENDER_FILTERS:
@@ -492,7 +504,7 @@ def sync_gmail_job_alerts(
                     params=params,  # type: ignore[arg-type]
                 )
                 if list_resp.status_code == 401:
-                    access_token = get_valid_gmail_access_token(db)
+                    access_token = get_valid_gmail_access_token(db, force_refresh=True)
                     headers = {"Authorization": f"Bearer {access_token}"}
                     list_resp = client.get(
                         "https://gmail.googleapis.com/gmail/v1/users/me/messages",
@@ -572,15 +584,14 @@ def sync_gmail_job_alerts(
                         received_at=received_dt,
                     )
                     all_vacancies.extend(parsed_list)
-                    db.add(
-                        ProcessedGmailMessage(
-                            account_email=conn.account_email,
-                            platform_id=pid,
-                            gmail_message_id=msg_id,
-                            gmail_thread_id=thread_id,
-                            received_at=received_dt,
-                        )
-                    )
+                    message_batches.append({
+                        "account_email": conn.account_email,
+                        "platform_id": pid,
+                        "message_id": msg_id,
+                        "thread_id": thread_id,
+                        "received_at": received_dt,
+                        "vacancies": parsed_list,
+                    })
                     messages_processed += 1
 
                 pages_fetched += 1
@@ -588,23 +599,81 @@ def sync_gmail_job_alerts(
                 if not page_token:
                     break
 
-        if not platform_failed:
-            sync_state.next_page_token = page_token
-            if not page_token:
-                sync_state.last_successful_checkpoint_ts = max(max_received_ts, int(now_dt.timestamp()))
-                sync_state.processing_status = "completed"
-            else:
-                sync_state.processing_status = "partial_paginated"
+        sync_state_meta[pid] = {
+            "sync_state_id": sync_state.id,
+            "next_page_token": page_token,
+            "checkpoint_ts": max(max_received_ts, int(now_dt.timestamp())),
+            "failed": platform_failed,
+            "error": "; ".join(errors) if errors else None,
+        }
         db.flush()
 
-    conn.last_synced_at = datetime.now(UTC)
-    db.flush()
     return {
         "vacancies": all_vacancies,
+        "message_batches": message_batches,
+        "sync_state_meta": sync_state_meta,
         "messages_inspected": messages_inspected,
         "messages_processed": messages_processed,
         "errors": errors,
     }
+
+
+def mark_gmail_message_processed(
+    db: Session,
+    account_email: str,
+    platform_id: str,
+    gmail_message_id: str,
+    gmail_thread_id: str | None = None,
+    received_at: datetime | None = None,
+) -> None:
+    """Persist ProcessedGmailMessage only after all extracted vacancies are ingested."""
+    from app.models.email import ProcessedGmailMessage
+    existing = db.scalar(
+        select(ProcessedGmailMessage).where(
+            ProcessedGmailMessage.account_email == account_email,
+            ProcessedGmailMessage.platform_id == platform_id,
+            ProcessedGmailMessage.gmail_message_id == gmail_message_id,
+        )
+    )
+    if existing is None:
+        db.add(
+            ProcessedGmailMessage(
+                account_email=account_email,
+                platform_id=platform_id,
+                gmail_message_id=gmail_message_id,
+                gmail_thread_id=gmail_thread_id,
+                received_at=received_at,
+            )
+        )
+
+
+def finalize_gmail_sync_state(
+    db: Session,
+    sync_state_id: int,
+    next_page_token: str | None,
+    checkpoint_ts: int,
+    failed: bool,
+    error_msg: str | None = None,
+) -> None:
+    """Advance GmailSyncState checkpoint only when the batch succeeded without ingestion failures."""
+    from app.models.email import GmailSyncState
+    sync_state = db.get(GmailSyncState, sync_state_id)
+    if not sync_state:
+        return
+    if failed:
+        sync_state.processing_status = "error"
+        sync_state.last_error = error_msg or "Sync or ingestion failed"
+    else:
+        sync_state.next_page_token = next_page_token
+        if not next_page_token:
+            sync_state.last_successful_checkpoint_ts = checkpoint_ts
+            sync_state.processing_status = "completed"
+        else:
+            sync_state.processing_status = "partial_paginated"
+        conn = db.scalar(select(OAuthConnection).where(OAuthConnection.account_email == sync_state.account_email))
+        if conn:
+            conn.last_synced_at = datetime.now(UTC)
+    db.flush()
 
 
 

@@ -247,6 +247,7 @@ export default function App() {
   const [newAnswerText, setNewAnswerText] = useState("");
   const [gmailStatus, setGmailStatus] = useState<{ connected: boolean; status: string; account_email: string | null; scopes: string[]; setup_instructions: string | null } | null>(null);
   const [gmailMsg, setGmailMsg] = useState<string | null>(null);
+  const [gmailLookbackDays, setGmailLookbackDays] = useState<number>(7);
 
   // Application Queue AI package state
   const [cloudConsent, setCloudConsent] = useState(false);
@@ -1211,6 +1212,7 @@ export default function App() {
                             platform_ids: selectedIds,
                             use_saved_preferences: true,
                             retrieval_methods: ["email_alerts"],
+                            lookback_days: gmailLookbackDays,
                           });
                           setActiveTaskId(res.task_id);
                           setActiveTaskStatus(res.status);
@@ -1272,6 +1274,7 @@ export default function App() {
                             platform_ids: selectedIds,
                             use_saved_preferences: true,
                             retrieval_methods: ["email_alerts"],
+                            lookback_days: gmailLookbackDays,
                           });
                           setActiveTaskId(res.task_id);
                           setActiveTaskStatus(res.status);
