@@ -56,3 +56,32 @@ class EmailApproval(Base):
         DateTime(timezone=True), default=utcnow, nullable=False
     )
 
+
+class GmailSyncState(Base):
+    __tablename__ = "gmail_sync_states"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    account_email: Mapped[str] = mapped_column(String(200), nullable=False)
+    platform_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    filter_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    last_successful_checkpoint_ts: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    last_attempted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    next_page_token: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    processing_status: Mapped[str] = mapped_column(String(32), nullable=False, default="idle")
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+
+class ProcessedGmailMessage(Base):
+    __tablename__ = "processed_gmail_messages"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    account_email: Mapped[str] = mapped_column(String(200), nullable=False)
+    platform_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    gmail_message_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    gmail_thread_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    received_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    processed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+

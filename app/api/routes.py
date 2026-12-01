@@ -1112,12 +1112,25 @@ def start_gmail_oauth(
 
 @api_router.get("/oauth/gmail/callback")
 def gmail_oauth_callback(
-    code: str,
-    state: str,
+    code: str | None = Query(default=None),
+    state: str = Query(default=""),
+    error: str | None = Query(default=None),
     db: Session = Depends(get_db),
 ) -> dict[str, object]:
+    if error:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"code": "OAUTH_DENIED", "message": f"Google authorization cancelled or denied: {error}"},
+        )
+    if not code or not state:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"code": "OAUTH_INVALID_REQUEST", "message": "Missing authorization code or state."},
+        )
     try:
-        return email_service.exchange_gmail_code(db, code, state)
+        res = email_service.exchange_gmail_code(db, code, state)
+        db.commit()
+        return res
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -1129,8 +1142,10 @@ def gmail_oauth_callback(
 def revoke_gmail_oauth(
     _session: str = Depends(require_session),
     db: Session = Depends(get_db),
-) -> dict[str, str]:
-    return email_service.revoke_oauth(db)
+) -> dict[str, object]:
+    res = email_service.revoke_gmail_connection(db)
+    db.commit()
+    return res
 
 
 
@@ -1780,7 +1795,7 @@ def get_active_discovery_task(
     # First check pending or running
     task = db.scalar(
         select(Task)
-        .where(Task.task_type == "discovery_scan", Task.status.in_(["pending", "running", "cancelling"]))
+        .where(Task.task_type.in_(["platform_search", "discovery_scan"]), Task.status.in_(["pending", "running", "cancelling"]))
         .order_by(Task.id.desc())
         .limit(1)
     )
@@ -1788,7 +1803,7 @@ def get_active_discovery_task(
         # Check most recent completed/cancelled/failed task
         task = db.scalar(
             select(Task)
-            .where(Task.task_type == "discovery_scan")
+            .where(Task.task_type.in_(["platform_search", "discovery_scan"]))
             .order_by(Task.id.desc())
             .limit(1)
         )
@@ -2491,13 +2506,3 @@ def start_platform_search(
         "status": "queued",
         "platform_ids": req_set,
     }
-
-
-@api_router.post("/oauth/gmail/revoke")
-def revoke_gmail(
-    _session: str = Depends(require_session),
-    db: Session = Depends(get_db),
-) -> dict[str, str]:
-    res = email_service.revoke_gmail_connection(db)
-    db.commit()
-    return res

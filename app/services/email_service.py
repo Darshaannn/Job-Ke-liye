@@ -111,36 +111,66 @@ class GmailTransport(EmailTransport):
                 raise RuntimeError(f"Gmail API error ({resp.status_code}): {resp.text[:200]}")
 
 
+def _normalize_scopes(scope_str: str) -> list[str]:
+    return [s.strip() for s in scope_str.replace(",", " ").split() if s.strip()]
+
+
 def get_gmail_status(db: Session) -> dict[str, object]:
     conn = db.scalar(
         select(OAuthConnection)
-        .where(OAuthConnection.provider == "gmail", OAuthConnection.revoked == False)
+        .where(OAuthConnection.provider == "gmail")
         .order_by(OAuthConnection.id.desc())
     )
     settings = get_settings()
     has_creds = bool(settings.gmail_client_id and settings.gmail_client_secret)
-    if not conn or not conn.encrypted_tokens:
+    if not has_creds:
         return {
             "connected": False,
-            "status": "awaiting_configuration" if not has_creds else "configured_ready_to_connect",
+            "status": "configuration_required",
             "account_email": None,
             "scopes": [],
             "last_synced_at": None,
-            "has_credentials": has_creds,
+            "has_credentials": False,
             "setup_instructions": (
-                "To connect Gmail: 1. Create a Google Cloud Project with the Gmail API enabled. "
-                "2. Configure an OAuth consent screen (Desktop or Web application). "
-                "3. Set GMAIL_CLIENT_ID and GMAIL_CLIENT_SECRET in backend .env. "
-                "4. Click 'Connect Gmail' in Settings to authorize via local loopback."
+                "1. Create a Google Cloud Project and enable the Gmail API.\n"
+                "2. Configure the OAuth consent screen (External/Testing) and add your Gmail as a Test User.\n"
+                "3. Create a Desktop OAuth 2.0 Client ID.\n"
+                "4. Set GMAIL_CLIENT_ID, GMAIL_CLIENT_SECRET, and GMAIL_REDIRECT_URI in .env.\n"
+                "Note: In Testing mode, refresh tokens expire after 7 days."
             ),
         }
+
+    if not conn or conn.revoked or not conn.encrypted_tokens:
+        return {
+            "connected": False,
+            "status": "disconnected" if (conn and conn.revoked) else "ready_to_connect",
+            "account_email": None,
+            "scopes": [],
+            "last_synced_at": None,
+            "has_credentials": True,
+            "setup_instructions": None,
+        }
+
+    granted_scopes = _normalize_scopes(conn.scopes or "")
+    has_readonly = "https://www.googleapis.com/auth/gmail.readonly" in granted_scopes
+    if not has_readonly or not conn.account_email:
+        return {
+            "connected": False,
+            "status": "reauthorization_required",
+            "account_email": conn.account_email,
+            "scopes": granted_scopes,
+            "last_synced_at": conn.last_synced_at.isoformat() if conn.last_synced_at else None,
+            "has_credentials": True,
+            "setup_instructions": "Gmail read-only permission is missing. Please reconnect Gmail.",
+        }
+
     return {
         "connected": True,
-        "status": "connected",
+        "status": "authorized",
         "account_email": conn.account_email,
-        "scopes": conn.scopes.split(",") if conn.scopes else [],
+        "scopes": granted_scopes,
         "last_synced_at": conn.last_synced_at.isoformat() if conn.last_synced_at else None,
-        "has_credentials": has_creds,
+        "has_credentials": True,
         "setup_instructions": None,
     }
 
@@ -230,16 +260,22 @@ def exchange_gmail_code(db: Session, code: str, state: str) -> dict[str, object]
     if not user_email:
         raise RuntimeError("Could not verify connected Gmail account email from Google userinfo.")
 
-    # Encrypt OAuth tokens before storing
+    # Encrypt OAuth tokens before storing; preserve existing refresh_token if omitted
     enc = EncryptionService(OSKeyringAdapter(), auto_provision=True)
+    conn = db.scalar(select(OAuthConnection).where(OAuthConnection.provider == "gmail"))
+    if not refresh_token and conn and conn.encrypted_tokens and not conn.revoked:
+        try:
+            prev_data = json.loads(enc.decrypt(conn.encrypted_tokens))
+            refresh_token = prev_data.get("refresh_token")
+        except Exception:
+            pass
+
     token_json = json.dumps({
         "access_token": access_token,
         "refresh_token": refresh_token,
         "expires_at": token_expires_at,
     })
     encrypted_payload = enc.encrypt(token_json)
-
-    conn = db.scalar(select(OAuthConnection).where(OAuthConnection.provider == "gmail"))
     if conn is None:
         conn = OAuthConnection(
             provider="gmail",
@@ -304,10 +340,18 @@ def get_valid_gmail_access_token(db: Session) -> str:
             },
         )
         if resp.status_code != 200:
+            if "invalid_grant" in resp.text.lower():
+                conn.revoked = True
+                db.flush()
+                raise PermissionError("Gmail authorization expired or revoked (invalid_grant); please reconnect Gmail.")
             raise RuntimeError(f"Gmail token refresh failed ({resp.status_code})")
         refreshed = resp.json()
 
     new_access = refreshed.get("access_token")
+    if not new_access or not isinstance(new_access, str):
+        raise RuntimeError("Gmail token refresh did not return a valid access_token.")
+    if refreshed.get("refresh_token"):
+        token_data["refresh_token"] = refreshed.get("refresh_token")
     expires_in = int(refreshed.get("expires_in", 3600))
     token_data["access_token"] = new_access
     token_data["expires_at"] = (datetime.now(UTC) + timedelta(seconds=expires_in)).isoformat()
@@ -317,14 +361,16 @@ def get_valid_gmail_access_token(db: Session) -> str:
     return str(new_access)
 
 
-def revoke_gmail_connection(db: Session) -> dict[str, str]:
+def revoke_gmail_connection(db: Session) -> dict[str, object]:
     """Revokes Gmail OAuth token with Google and marks local connection revoked."""
     from app.core.encryption import EncryptionService, OSKeyringAdapter
 
     conn = db.scalar(select(OAuthConnection).where(OAuthConnection.provider == "gmail"))
     if not conn:
-        return {"status": "not_connected"}
+        return {"status": "not_connected", "remote_revoked": False}
 
+    remote_revoked = False
+    remote_error: str | None = None
     if conn.encrypted_tokens:
         try:
             enc = EncryptionService(OSKeyringAdapter(), auto_provision=True)
@@ -332,8 +378,13 @@ def revoke_gmail_connection(db: Session) -> dict[str, str]:
             tok = token_data.get("refresh_token") or token_data.get("access_token")
             if tok:
                 with httpx.Client(timeout=8.0) as client:
-                    client.post("https://oauth2.googleapis.com/revoke", params={"token": tok})
+                    resp = client.post("https://oauth2.googleapis.com/revoke", params={"token": tok})
+                    if resp.status_code == 200:
+                        remote_revoked = True
+                    else:
+                        remote_error = f"Remote revocation returned HTTP {resp.status_code}"
         except Exception as exc:
+            remote_error = f"Remote revocation failed: {exc}"
             logger.warning("Gmail remote revocation warning: %s", exc)
 
     conn.revoked = True
@@ -341,7 +392,7 @@ def revoke_gmail_connection(db: Session) -> dict[str, str]:
     conn.updated_at = datetime.now(UTC)
     profile_service.record_audit(db, "OAUTH_REVOKED", "Revoked Gmail OAuth connection")
     db.flush()
-    return {"status": "revoked"}
+    return {"status": "revoked", "remote_revoked": remote_revoked, "remote_error": remote_error}
 
 
 PLATFORM_SENDER_FILTERS: dict[str, str] = {
@@ -354,82 +405,206 @@ PLATFORM_SENDER_FILTERS: dict[str, str] = {
 }
 
 
-def sync_gmail_job_alerts(db: Session, platform_ids: list[str] | None = None, max_results: int = 25) -> list[dict[str, object]]:
+def sync_gmail_job_alerts(
+    db: Session,
+    platform_ids: list[str] | None = None,
+    lookback_days: int = 7,
+    label_ids: list[str] | None = None,
+    max_pages: int = 5,
+    page_size: int = 25,
+) -> dict[str, object]:
     """
-    Incremental Gmail read-only sync for authorized job-alert emails.
-    Uses messages.list with source-specific filters and incremental checkpoint,
-    then messages.get only for relevant messages. Never sends email bodies to Groq.
+    Scoped, paginated incremental Gmail read-only sync for authorized job-alert emails.
+    - Scopes checkpoints by (account_email, platform_id, filter_hash).
+    - Paginates via nextPageToken in bounded batches.
+    - Deduplicates via ProcessedGmailMessage.
+    - Never advances checkpoint on partial/failed batches.
+    - Never sends email bodies to Groq.
     """
+    from app.models.email import GmailSyncState, ProcessedGmailMessage
+    from app.services.alert_parser import ParsedVacancy, extract_mime_content, parse_job_alert_email_multi
+
+    conn = db.scalar(select(OAuthConnection).where(OAuthConnection.provider == "gmail", OAuthConnection.revoked == False))
+    if not conn or not conn.account_email:
+        raise PermissionError("Gmail is not connected.")
+
     access_token = get_valid_gmail_access_token(db)
     selected = platform_ids or list(PLATFORM_SENDER_FILTERS.keys())
-    sender_clauses = [PLATFORM_SENDER_FILTERS[pid] for pid in selected if pid in PLATFORM_SENDER_FILTERS]
-    if not sender_clauses:
-        return []
+    filter_sig = json.dumps({"lookback_days": lookback_days, "labels": sorted(label_ids or [])}, sort_keys=True)
+    filter_hash = hashlib.sha256(filter_sig.encode("utf-8")).hexdigest()[:16]
 
-    query_parts = [f"({' OR '.join(f'from:{c}' for c in sender_clauses)})"]
+    all_vacancies: list[ParsedVacancy] = []
+    messages_inspected = 0
+    messages_processed = 0
+    errors: list[str] = []
 
-    # Incremental sync checkpoint
-    from app.models.foundation import SystemSetting
-    last_sync_row = db.scalar(select(SystemSetting).where(SystemSetting.key == "last_gmail_sync_ts"))
-    if last_sync_row and last_sync_row.value_text:
-        try:
-            ts = int(float(last_sync_row.value_text))
-            query_parts.append(f"after:{ts}")
-        except Exception:
-            pass
+    for pid in selected:
+        if pid not in PLATFORM_SENDER_FILTERS:
+            continue
 
-    q = " ".join(query_parts)
-    headers = {"Authorization": f"Bearer {access_token}"}
-
-    extracted_alerts: list[dict[str, object]] = []
-    with httpx.Client(timeout=15.0) as client:
-        list_resp = client.get(
-            "https://gmail.googleapis.com/gmail/v1/users/me/messages",
-            headers=headers,
-            params={"q": q, "maxResults": max_results},
-        )
-        if list_resp.status_code != 200:
-            raise RuntimeError(f"Gmail messages.list failed ({list_resp.status_code}): {list_resp.text[:200]}")
-
-        messages = list_resp.json().get("messages", [])
-        for msg_ref in messages:
-            msg_id = msg_ref.get("id")
-            if not msg_id:
-                continue
-            get_resp = client.get(
-                f"https://gmail.googleapis.com/gmail/v1/users/me/messages/{msg_id}",
-                headers=headers,
-                params={"format": "full"},
+        sync_state = db.scalar(
+            select(GmailSyncState).where(
+                GmailSyncState.account_email == conn.account_email,
+                GmailSyncState.platform_id == pid,
+                GmailSyncState.filter_hash == filter_hash,
             )
-            if get_resp.status_code != 200:
-                continue
-            msg_data = get_resp.json()
-            thread_id = msg_data.get("threadId", "")
-            payload = msg_data.get("payload", {})
-            hdrs = {h.get("name", "").lower(): h.get("value", "") for h in payload.get("headers", [])}
-            subject = hdrs.get("subject", "")
-            sender = hdrs.get("from", "")
+        )
+        if sync_state is None:
+            sync_state = GmailSyncState(
+                account_email=conn.account_email,
+                platform_id=pid,
+                filter_hash=filter_hash,
+                processing_status="idle",
+            )
+            db.add(sync_state)
+            db.flush()
 
-            # Extract plain text body
-            body_text = ""
-            parts = payload.get("parts", [])
-            if not parts and payload.get("body", {}).get("data"):
-                body_text = base64.urlsafe_b64decode(payload["body"]["data"]).decode("utf-8", errors="ignore")
+        now_dt = datetime.now(UTC)
+        sync_state.last_attempted_at = now_dt
+        sync_state.processing_status = "running"
+        sync_state.last_error = None
+
+        # Bounded time window: checkpoint - 300s overlap, or lookback_days
+        if sync_state.last_successful_checkpoint_ts:
+            after_ts = max(0, sync_state.last_successful_checkpoint_ts - 300)
+        else:
+            after_ts = int((now_dt - timedelta(days=max(1, lookback_days))).timestamp())
+
+        sender_filter = PLATFORM_SENDER_FILTERS[pid]
+        q = f"from:({sender_filter}) after:{after_ts}"
+        page_token: str | None = sync_state.next_page_token
+        pages_fetched = 0
+        max_received_ts = sync_state.last_successful_checkpoint_ts or 0
+        platform_failed = False
+
+        with httpx.Client(timeout=15.0) as client:
+            while pages_fetched < max_pages:
+                params: dict[str, object] = {"q": q, "maxResults": page_size}
+                if page_token:
+                    params["pageToken"] = page_token
+                if label_ids:
+                    params["labelIds"] = label_ids
+
+                headers = {"Authorization": f"Bearer {access_token}"}
+                list_resp = client.get(
+                    "https://gmail.googleapis.com/gmail/v1/users/me/messages",
+                    headers=headers,
+                    params=params,  # type: ignore[arg-type]
+                )
+                if list_resp.status_code == 401:
+                    access_token = get_valid_gmail_access_token(db)
+                    headers = {"Authorization": f"Bearer {access_token}"}
+                    list_resp = client.get(
+                        "https://gmail.googleapis.com/gmail/v1/users/me/messages",
+                        headers=headers,
+                        params=params,  # type: ignore[arg-type]
+                    )
+
+                if list_resp.status_code in {403, 429}:
+                    err_msg = f"Gmail API rate limit or permission error ({list_resp.status_code}) for {pid}"
+                    sync_state.processing_status = "error"
+                    sync_state.last_error = err_msg
+                    errors.append(err_msg)
+                    platform_failed = True
+                    break
+                if list_resp.status_code != 200:
+                    err_msg = f"Gmail messages.list failed ({list_resp.status_code}) for {pid}"
+                    sync_state.processing_status = "error"
+                    sync_state.last_error = err_msg
+                    errors.append(err_msg)
+                    platform_failed = True
+                    break
+
+                data = list_resp.json()
+                messages = data.get("messages", [])
+                for msg_ref in messages:
+                    msg_id = msg_ref.get("id")
+                    if not msg_id:
+                        continue
+                    messages_inspected += 1
+
+                    already = db.scalar(
+                        select(ProcessedGmailMessage).where(
+                            ProcessedGmailMessage.account_email == conn.account_email,
+                            ProcessedGmailMessage.platform_id == pid,
+                            ProcessedGmailMessage.gmail_message_id == msg_id,
+                        )
+                    )
+                    if already is not None:
+                        continue
+
+                    get_resp = client.get(
+                        f"https://gmail.googleapis.com/gmail/v1/users/me/messages/{msg_id}",
+                        headers=headers,
+                        params={"format": "full"},
+                    )
+                    if get_resp.status_code != 200:
+                        # Do not mark failed message as processed; preserve for retry
+                        platform_failed = True
+                        errors.append(f"Failed messages.get for {msg_id} ({get_resp.status_code})")
+                        continue
+
+                    msg_data = get_resp.json()
+                    thread_id = msg_data.get("threadId", "")
+                    internal_ms = msg_data.get("internalDate")
+                    received_dt = (
+                        datetime.fromtimestamp(int(internal_ms) / 1000.0, tz=UTC)
+                        if internal_ms
+                        else None
+                    )
+                    if received_dt:
+                        max_received_ts = max(max_received_ts, int(received_dt.timestamp()))
+
+                    payload = msg_data.get("payload", {})
+                    hdrs = {h.get("name", "").lower(): h.get("value", "") for h in payload.get("headers", [])}
+                    subject = hdrs.get("subject", "")
+                    sender = hdrs.get("from", "")
+
+                    body_text, html_links = extract_mime_content(payload)
+                    parsed_list = parse_job_alert_email_multi(
+                        subject=subject,
+                        body_text=body_text,
+                        html_links=html_links,
+                        sender=sender,
+                        platform_hint=pid,
+                        gmail_message_id=msg_id,
+                        gmail_thread_id=thread_id,
+                        received_at=received_dt,
+                    )
+                    all_vacancies.extend(parsed_list)
+                    db.add(
+                        ProcessedGmailMessage(
+                            account_email=conn.account_email,
+                            platform_id=pid,
+                            gmail_message_id=msg_id,
+                            gmail_thread_id=thread_id,
+                            received_at=received_dt,
+                        )
+                    )
+                    messages_processed += 1
+
+                pages_fetched += 1
+                page_token = data.get("nextPageToken")
+                if not page_token:
+                    break
+
+        if not platform_failed:
+            sync_state.next_page_token = page_token
+            if not page_token:
+                sync_state.last_successful_checkpoint_ts = max(max_received_ts, int(now_dt.timestamp()))
+                sync_state.processing_status = "completed"
             else:
-                for p in parts:
-                    if p.get("mimeType") == "text/plain" and p.get("body", {}).get("data"):
-                        body_text += base64.urlsafe_b64decode(p["body"]["data"]).decode("utf-8", errors="ignore")
+                sync_state.processing_status = "partial_paginated"
+        db.flush()
 
-            parsed = parse_job_alert_email(subject, body_text, sender)
-            if parsed:
-                parsed["gmail_message_id"] = msg_id
-                parsed["gmail_thread_id"] = thread_id
-                extracted_alerts.append(parsed)
-
-    # Update incremental checkpoint
-    profile_service.set_text_control(db, "last_gmail_sync_ts", str(int(datetime.now(UTC).timestamp())))
+    conn.last_synced_at = datetime.now(UTC)
     db.flush()
-    return extracted_alerts
+    return {
+        "vacancies": all_vacancies,
+        "messages_inspected": messages_inspected,
+        "messages_processed": messages_processed,
+        "errors": errors,
+    }
 
 
 

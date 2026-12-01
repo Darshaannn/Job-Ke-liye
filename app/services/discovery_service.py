@@ -169,6 +169,47 @@ def parse_metadata_from_text(title: str, location: str, description: str) -> dic
     }
 
 
+def convert_parsed_vacancy_to_normalized_record(v: object) -> NormalizedJobRecord | None:
+    """Unified typed conversion from ParsedVacancy to NormalizedJobRecord.
+    Never invents missing title, employer, employment_type, currency, or publication_date.
+    """
+    from app.services.alert_parser import ParsedVacancy
+    if not isinstance(v, ParsedVacancy):
+        return None
+    if not v.title or not v.title.strip() or not v.employer_name or not v.employer_name.strip():
+        return None
+
+    if v.external_posting_id:
+        ext_id = v.external_posting_id
+    elif v.original_posting_url:
+        ext_id = "url-" + hashlib.sha256(v.original_posting_url.encode("utf-8")).hexdigest()[:24]
+    else:
+        fp_src = f"{v.source_platform}|{v.employer_name.strip()}|{v.title.strip()}|{v.description[:200]}"
+        ext_id = "fp-" + hashlib.sha256(fp_src.encode("utf-8")).hexdigest()[:24]
+
+    return NormalizedJobRecord(
+        source_name=v.source_platform,
+        external_job_id=ext_id,
+        company_name=v.employer_name.strip(),
+        title=v.title.strip(),
+        location_text=v.location or "unknown",
+        remote_scope="unknown",
+        work_arrangement=v.work_arrangement or "unknown",
+        country_eligibility=v.country_eligibility,
+        employment_type=v.employment_type or "unknown",
+        stipend_min=v.stipend_min,
+        stipend_max=v.stipend_max,
+        stipend_currency=v.currency,
+        stipend_period=v.compensation_period or "unknown",
+        internship_duration=v.internship_duration,
+        joining_requirements=v.joining_requirements,
+        description_text=v.description or "",
+        apply_url=v.application_url or "",
+        original_posting_url=v.original_posting_url or "",
+        posted_at=v.publication_date,
+    )
+
+
 def ingest_normalized_job(
     db: Session,
     record: NormalizedJobRecord,

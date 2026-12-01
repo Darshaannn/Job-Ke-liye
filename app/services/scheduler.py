@@ -378,24 +378,13 @@ def execute_platform_search_sync(task_id: int) -> dict:
                     progress["blocked_platforms"].append({"platform_id": pid, "reason": msg})
                 else:
                     try:
-                        alerts = email_service.sync_gmail_job_alerts(db, [pid])
+                        sync_res = email_service.sync_gmail_job_alerts(db, [pid])
+                        raw_alerts = sync_res.get("vacancies", []) if isinstance(sync_res, dict) else []
+                        alerts = raw_alerts if isinstance(raw_alerts, list) else []
                         for alert in alerts:
-                            # Ingest each genuine alert
-                            rec = discovery_service.NormalizedJobRecord(
-                                source_name=pid,
-                                external_job_id=str(alert.get("gmail_message_id") or f"{pid}-{now.timestamp()}"),
-                                company_name=str(alert.get("company") or "Unknown Employer"),
-                                title=str(alert.get("title") or "Software Intern"),
-                                location_text=str(alert.get("location") or "unknown"),
-                                remote_scope=str(alert.get("remote_scope") or "unknown"),
-                                employment_type="internship",
-                                stipend_min=alert.get("stipend_min") if isinstance(alert.get("stipend_min"), int) else None,
-                                stipend_currency=str(alert.get("stipend_currency") or "INR") if alert.get("stipend_min") else None,
-                                stipend_period="monthly" if alert.get("stipend_min") else "unknown",
-                                description_text=str(alert.get("body_excerpt") or ""),
-                                apply_url=str(alert.get("apply_url") or ""),
-                                original_posting_url=str(alert.get("apply_url") or ""),
-                            )
+                            rec = discovery_service.convert_parsed_vacancy_to_normalized_record(alert)
+                            if rec is None:
+                                continue
                             job, is_new = discovery_service.ingest_normalized_job(
                                 db, rec, source_platform=pid, retrieval_method="email_alerts"
                             )
@@ -431,12 +420,12 @@ def execute_platform_search_sync(task_id: int) -> dict:
                 })
 
             progress["platforms_completed"].append(pid)
-            task.payload_json = json.dumps(progress)
+            task.payload_json = json.dumps({"request": payload, "progress": progress})
             db.commit()
 
         progress["current_platform"] = None
         task.status = "completed"
-        task.payload_json = json.dumps(progress)
+        task.payload_json = json.dumps({"request": payload, "progress": progress})
         db.commit()
         return {"status": "completed", **progress}
 
