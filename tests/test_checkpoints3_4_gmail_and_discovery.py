@@ -333,3 +333,202 @@ def test_worker_platform_search_blocked_outcome_and_request_preservation(
     assert res["outcome"] == "blocked"
     plat = db_session.query(Platform).filter_by(platform_id="naukri").one()
     assert plat.last_successful_search is None
+
+
+def test_oauth_callback_http_session_binding_valid_missing_mismatched(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv("GMAIL_CLIENT_ID", "cid-test")
+    monkeypatch.setenv("GMAIL_CLIENT_SECRET", "csec-test")
+    from app.core.config import get_settings
+    get_settings.cache_clear()
+
+    class _MockResp:
+        def __init__(self, status_code: int, payload: dict):
+            self.status_code = status_code
+            self._payload = payload
+            self.text = json.dumps(payload)
+
+        def json(self):
+            return self._payload
+
+    class _MockClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def post(self, url, data=None, **kwargs):
+            return _MockResp(200, {"access_token": "at-1", "refresh_token": "rt-1", "expires_in": 3600, "scope": "https://www.googleapis.com/auth/gmail.readonly"})
+
+        def get(self, url, headers=None, **kwargs):
+            return _MockResp(200, {"email": "verified@gmail.com"})
+
+    monkeypatch.setattr("httpx.Client", _MockClient)
+
+    # 1. Initiate OAuth as session A
+    headers_a = _auth(client)
+    start_res = client.post("/api/v1/oauth/gmail/start", headers=headers_a)
+    assert start_res.status_code == 200
+    state_a = start_res.json()["state"]
+
+    # 2. Missing session cookie -> rejected 400
+    client.cookies.clear()
+    missing_res = client.get(f"/api/v1/oauth/gmail/callback?code=c1&state={state_a}")
+    assert missing_res.status_code == 400
+    assert "initiating session" in missing_res.json()["detail"]["message"]
+
+    # 3. Mismatched session cookie -> rejected 400
+    email_service._OAUTH_PENDING_STATES["st-mismatch"] = ("ver", datetime.now(UTC) + timedelta(minutes=5), "sess-A")
+    client.cookies.set("cp_session", "sess-B")
+    mismatch_res = client.get("/api/v1/oauth/gmail/callback?code=c1&state=st-mismatch")
+    assert mismatch_res.status_code == 400
+    assert "initiating session" in mismatch_res.json()["detail"]["message"]
+
+    # 4. Valid matching session cookie -> 200 connected
+    email_service._OAUTH_PENDING_STATES["st-valid"] = ("ver", datetime.now(UTC) + timedelta(minutes=5), "sess-A")
+    client.cookies.set("cp_session", "sess-A")
+    ok_res = client.get("/api/v1/oauth/gmail/callback?code=c1&state=st-valid")
+    assert ok_res.status_code == 200
+    assert ok_res.json()["account_email"] == "verified@gmail.com"
+
+
+def test_worker_multipage_partial_sync_and_immutable_window(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+):
+    from app.models.discovery import Platform, Task
+    from app.models.foundation import SystemSetting
+    from app.services import platform_service, scheduler
+
+    enc = EncryptionService(_FakeKeyring(), auto_provision=False)
+    monkeypatch.setattr("app.core.encryption.OSKeyringAdapter", lambda: _FakeKeyring())
+
+    platform_service.ensure_platforms_seeded(db_session)
+    db_session.add(SystemSetting(key="discovery_enabled", value_bool=True))
+    db_session.add(
+        OAuthConnection(
+            provider="gmail",
+            account_email="me@gmail.com",
+            scopes="https://www.googleapis.com/auth/gmail.readonly",
+            encrypted_tokens=enc.encrypt(json.dumps({
+                "access_token": "at-valid",
+                "refresh_token": "rt-valid",
+                "expires_at": (datetime.now(UTC) + timedelta(hours=1)).isoformat(),
+            })),
+            revoked=False,
+        )
+    )
+    t1 = Task(
+        task_type="platform_search",
+        payload_json=json.dumps({
+            "request": {"platform_ids": ["naukri"], "retrieval_methods": ["email_alerts"], "lookback_days": 7},
+            "progress": {},
+        }),
+        status="pending",
+    )
+    db_session.add(t1)
+    db_session.commit()
+
+    recorded_queries: list[tuple[str, str | None]] = []
+
+    class _MockResp:
+        def __init__(self, status_code: int, payload: dict):
+            self.status_code = status_code
+            self._payload = payload
+            self.text = json.dumps(payload)
+
+        def json(self):
+            return self._payload
+
+    class _MockClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def get(self, url, headers=None, params=None, **kwargs):
+            if url.endswith("/messages"):
+                q = (params or {}).get("q", "")
+                pt = (params or {}).get("pageToken")
+                recorded_queries.append((q, pt))
+                if pt is None:
+                    return _MockResp(200, {"messages": [{"id": "m1"}], "nextPageToken": "p2"})
+                return _MockResp(200, {"messages": [{"id": "m2"}]})
+            msg_id = url.rsplit("/", 1)[-1]
+            body_txt = (
+                "Python Intern at PageOneCo in Mumbai"
+                if msg_id == "m1"
+                else "Backend Intern at PageTwoCo in Mumbai"
+            )
+            b64 = base64.urlsafe_b64encode(body_txt.encode("utf-8")).decode("ascii").rstrip("=")
+            return _MockResp(200, {
+                "id": msg_id,
+                "threadId": f"thr-{msg_id}",
+                "internalDate": str(int(datetime.now(UTC).timestamp() * 1000)),
+                "payload": {
+                    "mimeType": "text/plain",
+                    "headers": [
+                        {"name": "Subject", "value": "Job Alert"},
+                        {"name": "From", "value": "Naukri <alerts@naukri.com>"},
+                    ],
+                    "body": {"data": b64},
+                },
+            })
+
+    class _SessionCtx:
+        def __enter__(self):
+            return db_session
+
+        def __exit__(self, *args):
+            pass
+
+    monkeypatch.setattr("httpx.Client", _MockClient)
+    monkeypatch.setattr(scheduler, "get_session_factory", lambda: (lambda: _SessionCtx()))
+    # Force 1 page per run so Run 1 stops with nextPageToken="p2"
+    orig_sync = email_service.sync_gmail_job_alerts
+    monkeypatch.setattr(
+        email_service,
+        "sync_gmail_job_alerts",
+        lambda db, pids, **kw: orig_sync(db, pids, max_pages=1, **kw),
+    )
+
+    # Run 1 -> partial
+    res1 = scheduler.execute_platform_search_sync(t1.id)
+    assert res1["status"] == "partial"
+    assert res1["outcome"] == "partial"
+    plat = db_session.query(Platform).filter_by(platform_id="naukri").one()
+    conn = db_session.query(OAuthConnection).filter_by(account_email="me@gmail.com").one()
+    sync_state = db_session.query(GmailSyncState).filter_by(platform_id="naukri").one()
+    assert plat.last_successful_search is None
+    assert conn.last_synced_at is None
+    assert sync_state.next_page_token == "p2"
+    assert sync_state.window_after_ts is not None
+    assert sync_state.window_before_ts is not None
+
+    # Run 2 -> resumes page 2 with exact same query window, completes
+    t2 = Task(
+        task_type="platform_search",
+        payload_json=json.dumps({
+            "request": {"platform_ids": ["naukri"], "retrieval_methods": ["email_alerts"], "lookback_days": 7},
+            "progress": {},
+        }),
+        status="pending",
+    )
+    db_session.add(t2)
+    db_session.commit()
+
+    res2 = scheduler.execute_platform_search_sync(t2.id)
+    assert res2["status"] == "completed"
+    assert recorded_queries[0][0] == recorded_queries[1][0]
+    assert recorded_queries[1][1] == "p2"
+    assert plat.last_successful_search is not None
+    assert conn.last_synced_at is not None
+    assert sync_state.next_page_token is None

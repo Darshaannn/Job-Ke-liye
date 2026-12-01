@@ -1112,6 +1112,7 @@ def start_gmail_oauth(
 
 @api_router.get("/oauth/gmail/callback")
 def gmail_oauth_callback(
+    request: Request,
     code: str | None = Query(default=None),
     state: str = Query(default=""),
     error: str | None = Query(default=None),
@@ -1128,7 +1129,8 @@ def gmail_oauth_callback(
             detail={"code": "OAUTH_INVALID_REQUEST", "message": "Missing authorization code or state."},
         )
     try:
-        res = email_service.exchange_gmail_code(db, code, state)
+        session_cookie = request.cookies.get("cp_session")
+        res = email_service.exchange_gmail_code(db, code, state, session_id=session_cookie)
         db.commit()
         return res
     except Exception as exc:

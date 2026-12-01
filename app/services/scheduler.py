@@ -446,10 +446,13 @@ def execute_platform_search_sync(task_id: int) -> dict:
                                 failed=pid_failed,
                                 error_msg=sync_meta.get("error"),
                             )
-                        if not pid_failed:
+                        has_more_pages = bool(sync_meta.get("next_page_token"))
+                        if has_more_pages:
+                            progress["has_more_pages"] = True
+                        if not pid_failed and not has_more_pages:
                             plat.last_successful_search = now
                             plat.last_failure_reason = None
-                        else:
+                        elif pid_failed:
                             plat.last_failure_reason = sync_meta.get("error") or "Partial ingestion failure"
                     except Exception as exc:
                         err_msg = f"{plat.name} alert sync error: {exc}"
@@ -475,8 +478,8 @@ def execute_platform_search_sync(task_id: int) -> dict:
         elif progress["errors"] and progress["genuine_listings_retrieved"] == 0:
             task.status = "failed"
             progress["outcome"] = "failed"
-        elif progress["errors"]:
-            task.status = "completed"
+        elif progress["errors"] or progress.get("has_more_pages"):
+            task.status = "partial"
             progress["outcome"] = "partial"
         elif progress["genuine_listings_retrieved"] == 0:
             task.status = "completed"

@@ -65,6 +65,8 @@ class GmailSyncState(Base):
     platform_id: Mapped[str] = mapped_column(String(64), nullable=False)
     filter_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     last_successful_checkpoint_ts: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    window_after_ts: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    window_before_ts: Mapped[int | None] = mapped_column(Integer, nullable=True)
     last_attempted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     next_page_token: Mapped[str | None] = mapped_column(String(255), nullable=True)
     processing_status: Mapped[str] = mapped_column(String(32), nullable=False, default="idle")

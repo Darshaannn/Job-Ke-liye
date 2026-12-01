@@ -222,7 +222,7 @@ def exchange_gmail_code(db: Session, code: str, state: str, session_id: str | No
     code_verifier, expires_at, bound_session = pending
     if datetime.now(UTC) > expires_at:
         raise PermissionError("OAuth state expired; please restart authorization")
-    if bound_session and session_id and bound_session != session_id:
+    if bound_session and bound_session != session_id:
         raise PermissionError("OAuth state does not match initiating session")
 
     settings = get_settings()
@@ -478,14 +478,25 @@ def sync_gmail_job_alerts(
         sync_state.processing_status = "running"
         sync_state.last_error = None
 
-        # Bounded time window: checkpoint - 300s overlap, or lookback_days
-        if sync_state.last_successful_checkpoint_ts:
-            after_ts = max(0, sync_state.last_successful_checkpoint_ts - 300)
+        # Immutable synchronization window across pagination and restart recovery
+        if (
+            sync_state.next_page_token
+            and sync_state.window_after_ts is not None
+            and sync_state.window_before_ts is not None
+        ):
+            after_ts = sync_state.window_after_ts
+            before_ts = sync_state.window_before_ts
         else:
-            after_ts = int((now_dt - timedelta(days=max(1, lookback_days))).timestamp())
+            if sync_state.last_successful_checkpoint_ts:
+                after_ts = max(0, sync_state.last_successful_checkpoint_ts - 300)
+            else:
+                after_ts = int((now_dt - timedelta(days=max(1, lookback_days))).timestamp())
+            before_ts = int(now_dt.timestamp())
+            sync_state.window_after_ts = after_ts
+            sync_state.window_before_ts = before_ts
 
         sender_filter = PLATFORM_SENDER_FILTERS[pid]
-        q = f"from:({sender_filter}) after:{after_ts}"
+        q = f"from:({sender_filter}) after:{after_ts} before:{before_ts}"
         page_token: str | None = sync_state.next_page_token
         pages_fetched = 0
         max_received_ts = sync_state.last_successful_checkpoint_ts or 0
@@ -669,12 +680,14 @@ def finalize_gmail_sync_state(
         sync_state.next_page_token = next_page_token
         if not next_page_token:
             sync_state.last_successful_checkpoint_ts = checkpoint_ts
+            sync_state.window_after_ts = None
+            sync_state.window_before_ts = None
             sync_state.processing_status = "completed"
+            conn = db.scalar(select(OAuthConnection).where(OAuthConnection.account_email == sync_state.account_email))
+            if conn:
+                conn.last_synced_at = datetime.now(UTC)
         else:
             sync_state.processing_status = "partial_paginated"
-        conn = db.scalar(select(OAuthConnection).where(OAuthConnection.account_email == sync_state.account_email))
-        if conn:
-            conn.last_synced_at = datetime.now(UTC)
     db.flush()
 
 
