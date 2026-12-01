@@ -18,8 +18,8 @@ from app.core.config import get_settings
 
 logger = logging.getLogger("careerpilot.email")
 
-# In-memory PKCE state storage: state -> (code_verifier, expires_at)
-_OAUTH_PENDING_STATES: dict[str, tuple[str, datetime]] = {}
+# In-memory PKCE state storage: state -> (code_verifier, expires_at, session_id)
+_OAUTH_PENDING_STATES: dict[str, tuple[str, datetime, str | None]] = {}
 
 
 class EmailSendRequest(BaseModel):
@@ -175,7 +175,7 @@ def get_gmail_status(db: Session) -> dict[str, object]:
     }
 
 
-def initiate_gmail_oauth(db: Session) -> dict[str, str]:
+def initiate_gmail_oauth(db: Session, session_id: str | None = None) -> dict[str, str]:
     """Generates Google OAuth 2.0 authorization URL with PKCE (RFC 7636)."""
     settings = get_settings()
     client_id = settings.gmail_client_id
@@ -190,7 +190,7 @@ def initiate_gmail_oauth(db: Session) -> dict[str, str]:
         .rstrip("=")
     )
     state = secrets.token_urlsafe(32)
-    _OAUTH_PENDING_STATES[state] = (code_verifier, datetime.now(UTC) + timedelta(minutes=10))
+    _OAUTH_PENDING_STATES[state] = (code_verifier, datetime.now(UTC) + timedelta(minutes=10), session_id)
 
     # Use least-privilege scopes: read-only for alert sync, send only when approved
     scopes = [
@@ -212,16 +212,18 @@ def initiate_gmail_oauth(db: Session) -> dict[str, str]:
     return {"auth_url": auth_url, "state": state}
 
 
-def exchange_gmail_code(db: Session, code: str, state: str) -> dict[str, object]:
+def exchange_gmail_code(db: Session, code: str, state: str, session_id: str | None = None) -> dict[str, object]:
     """Exchanges OAuth authorization code for access and refresh tokens using PKCE."""
     from app.core.encryption import EncryptionService, OSKeyringAdapter
 
     pending = _OAUTH_PENDING_STATES.pop(state, None)
     if not pending:
         raise PermissionError("Invalid or expired OAuth state parameter")
-    code_verifier, expires_at = pending
+    code_verifier, expires_at, bound_session = pending
     if datetime.now(UTC) > expires_at:
         raise PermissionError("OAuth state expired; please restart authorization")
+    if bound_session and session_id and bound_session != session_id:
+        raise PermissionError("OAuth state does not match initiating session")
 
     settings = get_settings()
     token_url = "https://oauth2.googleapis.com/token"

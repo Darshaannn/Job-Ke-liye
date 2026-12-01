@@ -88,8 +88,20 @@ class JobOut(BaseModel):
     stipend_period: str
 
 
-def _canonical_hash(company: str, title: str, location: str) -> str:
-    raw = f"{company.strip().lower()}|{title.strip().lower()}|{location.strip().lower()}"
+def _canonical_hash(
+    company: str,
+    title: str,
+    location: str,
+    source_name: str = "",
+    external_job_id: str = "",
+    original_posting_url: str = "",
+) -> str:
+    if external_job_id:
+        raw = f"{source_name.strip().lower()}|ext|{external_job_id.strip()}"
+    elif original_posting_url:
+        raw = f"url|{original_posting_url.strip().lower()}"
+    else:
+        raw = f"{company.strip().lower()}|{title.strip().lower()}|{location.strip().lower()}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
@@ -343,7 +355,14 @@ def ingest_job_record(
                 is_updated = True
         else:
             # Recreate missing job row if orphaned occurrence
-            c_hash = _canonical_hash(comp_name, record.title, record.location_text)
+            c_hash = _canonical_hash(
+            comp_name,
+            record.title,
+            record.location_text,
+            source_name=record.source_name,
+            external_job_id=record.external_job_id,
+            original_posting_url=record.original_posting_url or record.apply_url,
+        )
             location_val = (record.location_text or "unknown")[:120]
             job = Job(
                 canonical_hash=c_hash,
@@ -372,7 +391,14 @@ def ingest_job_record(
             is_new = True
     else:
         # Check if canonical hash exists
-        c_hash = _canonical_hash(comp_name, record.title, record.location_text)
+        c_hash = _canonical_hash(
+            comp_name,
+            record.title,
+            record.location_text,
+            source_name=record.source_name,
+            external_job_id=record.external_job_id,
+            original_posting_url=record.original_posting_url or record.apply_url,
+        )
         existing_canonical = db.scalar(select(Job).where(Job.canonical_hash == c_hash))
         if existing_canonical is not None:
             job = existing_canonical

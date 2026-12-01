@@ -388,7 +388,12 @@ def execute_platform_search_sync(task_id: int) -> dict:
                         batches = raw_batches if isinstance(raw_batches, list) else []
                         raw_meta = sync_res.get("sync_state_meta", {}) if isinstance(sync_res, dict) else {}
                         sync_meta = raw_meta.get(pid, {}) if isinstance(raw_meta, dict) else {}
-                        pid_failed = bool(sync_meta.get("failed", False))
+                        sync_errors = sync_res.get("errors", []) if isinstance(sync_res, dict) else []
+                        if isinstance(sync_errors, list):
+                            for se in sync_errors:
+                                if se not in progress["errors"]:
+                                    progress["errors"].append(str(se))
+                        pid_failed = bool(sync_meta.get("failed", False)) or bool(sync_errors)
 
                         for batch in batches:
                             if not isinstance(batch, dict):

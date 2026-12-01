@@ -102,7 +102,7 @@ def test_gmail_scope_normalization_and_state_validation(db_session: Session):
         "https://www.googleapis.com/auth/userinfo.email",
     ]
     # Expired state
-    email_service._OAUTH_PENDING_STATES["exp-state"] = ("verifier", datetime.now(UTC) - timedelta(minutes=1))
+    email_service._OAUTH_PENDING_STATES["exp-state"] = ("verifier", datetime.now(UTC) - timedelta(minutes=1), None)
     with pytest.raises(PermissionError):
         email_service.exchange_gmail_code(db_session, "code123", "exp-state")
 
@@ -252,7 +252,7 @@ def test_same_account_vs_different_account_refresh_token_isolation(db_session: S
             return _MockResp(200, {"email": "user2@gmail.com"})
 
     monkeypatch.setattr("httpx.Client", _MockClient)
-    email_service._OAUTH_PENDING_STATES["st-u2"] = ("ver", datetime.now(UTC) + timedelta(minutes=5))
+    email_service._OAUTH_PENDING_STATES["st-u2"] = ("ver", datetime.now(UTC) + timedelta(minutes=5), None)
     res = email_service.exchange_gmail_code(db_session, "code-u2", "st-u2")
     assert res["account_email"] == "user2@gmail.com"
 
@@ -260,3 +260,76 @@ def test_same_account_vs_different_account_refresh_token_isolation(db_session: S
     toks = json.loads(enc.decrypt(updated.encrypted_tokens or ""))
     # Must NOT inherit user1's refresh token
     assert toks.get("refresh_token") is None
+
+
+def test_distinct_posting_ids_with_identical_title_and_company_remain_distinct(db_session: Session):
+    rec1 = discovery_service.NormalizedJobRecord(
+        source_name="naukri",
+        external_job_id="naukri-111",
+        company_name="SameCorp",
+        title="Software Engineer Intern",
+        location_text="Mumbai",
+        employment_type="internship",
+        description_text="Team A",
+    )
+    rec2 = discovery_service.NormalizedJobRecord(
+        source_name="naukri",
+        external_job_id="naukri-222",
+        company_name="SameCorp",
+        title="Software Engineer Intern",
+        location_text="Mumbai",
+        employment_type="internship",
+        description_text="Team B",
+    )
+    j1, new1 = discovery_service.ingest_normalized_job(db_session, rec1, source_platform="naukri")
+    j2, new2 = discovery_service.ingest_normalized_job(db_session, rec2, source_platform="naukri")
+    assert new1 is True
+    assert new2 is True
+    assert j1.id != j2.id
+
+
+def test_oauth_session_binding_rejects_mismatched_session(db_session: Session):
+    email_service._OAUTH_PENDING_STATES["sess-state"] = (
+        "verifier",
+        datetime.now(UTC) + timedelta(minutes=5),
+        "session-A",
+    )
+    with pytest.raises(PermissionError, match="initiating session"):
+        email_service.exchange_gmail_code(db_session, "code-1", "sess-state", session_id="session-B")
+
+
+def test_worker_platform_search_blocked_outcome_and_request_preservation(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+):
+    from app.models.discovery import Platform, Task
+    from app.models.foundation import SystemSetting
+    from app.services import platform_service, scheduler
+
+    platform_service.ensure_platforms_seeded(db_session)
+    db_session.add(SystemSetting(key="discovery_enabled", value_bool=True))
+    task = Task(
+        task_type="platform_search",
+        payload_json=json.dumps({
+            "request": {"platform_ids": ["naukri"], "retrieval_methods": ["email_alerts"], "lookback_days": 7},
+            "progress": {},
+        }),
+        status="pending",
+    )
+    db_session.add(task)
+    db_session.commit()
+
+    class _SessionCtx:
+        def __enter__(self):
+            return db_session
+
+        def __exit__(self, *args):
+            pass
+
+    monkeypatch.setattr(scheduler, "get_session_factory", lambda: (lambda: _SessionCtx()))
+    monkeypatch.setattr("app.core.encryption.OSKeyringAdapter", lambda: _FakeKeyring())
+
+    res = scheduler.execute_platform_search_sync(task.id)
+    assert res["status"] == "blocked"
+    assert res["outcome"] == "blocked"
+    plat = db_session.query(Platform).filter_by(platform_id="naukri").one()
+    assert plat.last_successful_search is None

@@ -552,23 +552,34 @@ export default function App() {
       try {
         const t = await fetchDiscoveryTaskStatus(activeTaskId);
         setActiveTaskStatus(t.status);
-        if (t.status === "completed" || t.status === "failed" || t.status === "cancelled") {
+        const rawProg = t.progress || {};
+        const prog = rawProg.progress ? rawProg.progress : rawProg;
+        if (t.status === "completed" || t.status === "blocked" || t.status === "failed" || t.status === "cancelled") {
           setActiveTaskId(null);
           setScanning(false);
-          if (t.status === "completed" && t.result) {
-            setScanStats(t.result);
-            setScanMessage(`Discovery scan completed! ${t.result.total_retrieved || 0} retrieved, ${t.result.imported || 0} new, ${t.result.matched || 0} matched.`);
-          } else if (t.status === "cancelled") {
-            setScanMessage("Discovery scan cancelled.");
+          const outcome = prog.outcome || t.status;
+          if (outcome === "blocked") {
+            setScanMessage("Discovery blocked: Gmail authorization required or retrieval method unavailable.");
+          } else if (outcome === "cancelled") {
+            setScanMessage("Discovery cancelled.");
+          } else if (outcome === "failed") {
+            setScanMessage(`Discovery failed: ${(prog.errors || []).join("; ") || t.error || "Unknown error"}`);
+          } else if (outcome === "completed_no_results") {
+            setScanMessage("Discovery completed: 0 new internships found.");
           } else {
-            setScanMessage(`Discovery scan failed: ${t.error || "Unknown error"}`);
+            setScanMessage(
+              `Discovery ${outcome}: ${prog.genuine_listings_retrieved ?? 0} new, ${prog.recommended ?? 0} recommended, ${prog.needs_review ?? 0} needs review, ${prog.excluded ?? 0} excluded.`
+            );
           }
-          // Refresh inbox, queue, and summary without blocking
+          if (prog.genuine_listings_retrieved !== undefined) setScanStats(prog);
           loadInbox(1);
           loadQueue();
           fetchDashboardSummary().then(setSummary).catch(() => {});
-        } else if (t.progress) {
-          setScanMessage(`Scanning sources: ${t.progress.current_source || "in progress"} (${t.progress.sources_completed || 0}/${t.progress.sources_total || 27})`);
+          void loadPlatforms();
+        } else if (prog) {
+          setScanMessage(
+            `Discovery ${t.status}: ${prog.current_platform ? `syncing ${prog.current_platform}` : "queued"} | ${prog.genuine_listings_retrieved ?? 0} new, ${prog.duplicates ?? 0} duplicates.`
+          );
         }
       } catch (e) {
         console.error("Task status poll error", e);
