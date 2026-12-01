@@ -512,8 +512,9 @@ def test_worker_multipage_partial_sync_and_immutable_window(
     assert sync_state.next_page_token == "p2"
     assert sync_state.window_after_ts is not None
     assert sync_state.window_before_ts is not None
+    orig_before_ts = sync_state.window_before_ts
 
-    # Run 2 -> resumes page 2 with exact same query window, completes
+    # Run 2 (even later in time) -> resumes page 2 with exact same query window, completes at orig_before_ts
     t2 = Task(
         task_type="platform_search",
         payload_json=json.dumps({
@@ -532,3 +533,4 @@ def test_worker_multipage_partial_sync_and_immutable_window(
     assert plat.last_successful_search is not None
     assert conn.last_synced_at is not None
     assert sync_state.next_page_token is None
+    assert sync_state.last_successful_checkpoint_ts == orig_before_ts

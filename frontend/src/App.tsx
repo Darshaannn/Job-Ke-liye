@@ -554,7 +554,7 @@ export default function App() {
         setActiveTaskStatus(t.status);
         const rawProg = t.progress || {};
         const prog = rawProg.progress ? rawProg.progress : rawProg;
-        if (t.status === "completed" || t.status === "blocked" || t.status === "failed" || t.status === "cancelled") {
+        if (t.status === "completed" || t.status === "partial" || t.status === "blocked" || t.status === "failed" || t.status === "cancelled") {
           setActiveTaskId(null);
           setScanning(false);
           const outcome = prog.outcome || t.status;
@@ -564,6 +564,10 @@ export default function App() {
             setScanMessage("Discovery cancelled.");
           } else if (outcome === "failed") {
             setScanMessage(`Discovery failed: ${(prog.errors || []).join("; ") || t.error || "Unknown error"}`);
+          } else if (outcome === "partial") {
+            setScanMessage(
+              `Partial sync completed: ${prog.genuine_listings_retrieved ?? 0} new, ${prog.duplicates ?? 0} duplicates. More pages remain — click Resume Sync to continue.`
+            );
           } else if (outcome === "completed_no_results") {
             setScanMessage("Discovery completed: 0 new internships found.");
           } else {

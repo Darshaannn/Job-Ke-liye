@@ -615,7 +615,7 @@ def sync_gmail_job_alerts(
         sync_state_meta[pid] = {
             "sync_state_id": sync_state.id,
             "next_page_token": page_token,
-            "checkpoint_ts": max(max_received_ts, int(now_dt.timestamp())),
+            "checkpoint_ts": before_ts,
             "failed": platform_failed,
             "error": "; ".join(errors) if errors else None,
         }
