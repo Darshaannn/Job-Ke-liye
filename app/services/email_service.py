@@ -596,6 +596,26 @@ def sync_gmail_job_alerts(
                         gmail_thread_id=thread_id,
                         received_at=received_dt,
                     )
+                    if not parsed_list:
+                        from app.models.foundation import SystemSetting
+                        from app.services.alert_parser import extract_vacancies_with_groq
+                        consent_row = db.scalar(select(SystemSetting).where(SystemSetting.key == "cloud_ai_consent"))
+                        groq_key = get_settings().groq_api_key
+                        if consent_row and consent_row.value_bool and groq_key:
+                            sanitized_body = re.sub(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", "[REDACTED_EMAIL]", body_text)
+                            sanitized_body = re.sub(r"\b\d{10,13}\b", "[REDACTED_PHONE]", sanitized_body)
+                            groq_list = extract_vacancies_with_groq(
+                                subject=subject,
+                                body_text=sanitized_body,
+                                html_links=html_links,
+                                platform=pid,
+                                groq_api_key=groq_key,
+                            )
+                            for gv in groq_list:
+                                gv.gmail_message_id = msg_id
+                                gv.gmail_thread_id = thread_id
+                                gv.received_at = received_dt
+                            parsed_list = groq_list
                     all_vacancies.extend(parsed_list)
                     message_batches.append({
                         "account_email": conn.account_email,

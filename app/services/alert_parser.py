@@ -394,14 +394,26 @@ def extract_vacancies_with_groq(
         return []
 
     valid_urls = {href for href, _ in html_links}
+    source_lower = f"{subject}\n{body_text}".lower()
+    source_digits = re.sub(r"[,]", "", source_lower)
     results: list[ParsedVacancy] = []
     for item in parsed_json.get("vacancies", []) or []:
         if not isinstance(item, dict):
             continue
         title = item.get("title")
         employer = item.get("employer_name")
-        if not is_valid_job_title(title) or not is_valid_employer_name(employer) or title is None:
+        if not is_valid_job_title(title) or not is_valid_employer_name(employer) or title is None or employer is None:
             continue
+        if title.strip().lower() not in source_lower or employer.strip().lower() not in source_lower:
+            continue
+        stipend_val = item.get("stipend_min") if isinstance(item.get("stipend_min"), int) else None
+        if stipend_val is not None and str(stipend_val) not in source_digits:
+            stipend_val = None
+        emp_type = str(item.get("employment_type") or "unknown")
+        if emp_type == "internship" and not (
+            re.search(r"\b(intern|internship|internships)\b", source_lower) or "stipend" in source_lower
+        ):
+            emp_type = "unknown"
         url = item.get("original_posting_url")
         if url and url not in valid_urls and url not in body_text:
             url = None
@@ -411,13 +423,13 @@ def extract_vacancies_with_groq(
                 external_posting_id=_extract_posting_id(url),
                 employer_name=str(employer).strip(),
                 title=str(title).strip(),
-                employment_type=str(item.get("employment_type") or "unknown"),
+                employment_type=emp_type,
                 description=str(item.get("description") or "")[:2000],
                 location=str(item.get("location") or "unknown"),
                 work_arrangement=str(item.get("work_arrangement") or "unknown"),
-                stipend_min=item.get("stipend_min") if isinstance(item.get("stipend_min"), int) else None,
-                currency=item.get("currency"),
-                compensation_period=str(item.get("compensation_period") or "unknown"),
+                stipend_min=stipend_val,
+                currency=item.get("currency") if stipend_val is not None else None,
+                compensation_period=str(item.get("compensation_period") or "unknown") if stipend_val is not None else "unknown",
                 original_posting_url=url,
                 application_url=url,
                 evidence=[f"Groq structured extraction ({model}) validated against source"],

@@ -2532,16 +2532,21 @@ def preview_malformed_jobs(
 
 @api_router.post("/discovery/quarantine-malformed")
 def quarantine_malformed_jobs(
+    payload: dict[str, list[int]] | None = None,
     _session: str = Depends(require_session),
     db: Session = Depends(get_db),
 ) -> dict[str, object]:
-    """Archive malformed extracted jobs without deleting genuine records or approved history."""
+    """Archive malformed extracted jobs (only explicitly approved IDs if provided) while preserving history."""
     from app.services.alert_parser import is_valid_employer_name, is_valid_job_title
 
     approved_job_ids = set(
         db.scalars(select(Match.job_id).where(Match.candidate_decision == "approved")).all()
     )
-    active_jobs = db.scalars(select(Job).where(Job.is_archived == False)).all()
+    target_ids = set(payload.get("job_ids", [])) if payload and "job_ids" in payload else None
+    stmt = select(Job).where(Job.is_archived == False)
+    if target_ids is not None:
+        stmt = stmt.where(Job.id.in_(target_ids))
+    active_jobs = db.scalars(stmt).all()
     quarantined_ids: list[int] = []
     for j in active_jobs:
         if j.id in approved_job_ids:
@@ -2551,3 +2556,21 @@ def quarantine_malformed_jobs(
             quarantined_ids.append(j.id)
     db.commit()
     return {"quarantined_count": len(quarantined_ids), "job_ids": quarantined_ids}
+
+
+@api_router.post("/discovery/reprocess-alerts")
+def reprocess_platform_alerts(
+    payload: dict[str, list[str]],
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    """Controlled reprocessing of previously processed alerts for selected platforms without resetting checkpoints."""
+    from app.models.email import ProcessedGmailMessage
+    platform_ids = [p.strip().lower() for p in payload.get("platform_ids", []) if p.strip()]
+    if not platform_ids:
+        raise HTTPException(status_code=400, detail="Provide platform_ids to reprocess.")
+    deleted = db.query(ProcessedGmailMessage).filter(
+        ProcessedGmailMessage.platform_id.in_(platform_ids)
+    ).delete(synchronize_session=False)
+    db.commit()
+    return {"status": "ready_for_reprocess", "platform_ids": platform_ids, "cleared_markers": deleted}
