@@ -75,6 +75,7 @@ import {
   fetchPreferences,
   fetchProfile,
   fetchQueueMatches,
+  fetchSearchBudget,
   fetchSources,
   fetchTrackerItems,
   fetchReminders,
@@ -171,6 +172,7 @@ export default function App() {
   const [prefs, setPrefs] = useState<PreferencesData | null>(null);
   const [sources, setSources] = useState<SourceItem[]>([]);
   const [platforms, setPlatforms] = useState<PlatformData[]>([]);
+  const [searchBudget, setSearchBudget] = useState<{ monthly_limit: number; credits_used: number; credits_remaining: number } | null>(null);
   const [platformsLoading, setPlatformsLoading] = useState<boolean>(true);
   const [platformsLoaded, setPlatformsLoaded] = useState<boolean>(false);
   const [platformsError, setPlatformsError] = useState<string | null>(null);
@@ -437,6 +439,7 @@ export default function App() {
       const ob = await fetchOnboardingStatus();
       setOnboardingDone(ob.completed);
       void loadPlatforms();
+      fetchSearchBudget().then(setSearchBudget).catch(() => {});
       const [s, mRes, qItems, p, f, a, pr, src, ai, pkgs, comps, drafts, trk, rems, sched, activeTaskRes, rVers, aBank, gStat, aiSet] = await Promise.all([
         fetchDashboardSummary(),
         fetchMatches({ eligibility: "eligible", decision: "none", page: 1, page_size: 25 }),
@@ -580,6 +583,7 @@ export default function App() {
           loadQueue();
           fetchDashboardSummary().then(setSummary).catch(() => {});
           void loadPlatforms();
+      fetchSearchBudget().then(setSearchBudget).catch(() => {});
         } else if (prog) {
           setScanMessage(
             `Discovery ${t.status}: ${prog.current_platform ? `syncing ${prog.current_platform}` : "queued"} | ${prog.genuine_listings_retrieved ?? 0} new, ${prog.duplicates ?? 0} duplicates.`
@@ -1209,7 +1213,12 @@ export default function App() {
                   <div>
                     <h2 style={{ fontSize: 20, fontWeight: 700, margin: "0 0 6px 0" }}>Internship Discovery</h2>
                     <p style={{ color: C.muted, fontSize: 14, margin: 0 }}>
-                      Select job platforms to search via authorized email alerts or assisted manual search.
+                      Select job platforms to search via Tavily web search, authorized email alerts, or assisted manual search.
+                      {searchBudget && (
+                        <span style={{ marginLeft: 10, color: "#38bdf8", fontWeight: 600 }}>
+                          Monthly Search Budget: {searchBudget.credits_remaining} / {searchBudget.monthly_limit} credits remaining
+                        </span>
+                      )}
                     </p>
                   </div>
                   <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>

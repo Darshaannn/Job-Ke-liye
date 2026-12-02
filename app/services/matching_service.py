@@ -272,6 +272,9 @@ def evaluate_eligibility(
         if job_joining and "immediate" in job_joining and "immediate" not in avail_lower:
             unknowns.append(f"Job requires immediate joining; candidate availability is '{joining_availability}'")
 
+    if getattr(job, "verification_status", None) == "needs_verification":
+        unknowns.append("Posting availability is unverified; manual review required")
+
     if exclusions:
 
         return EligibilityStatus.EXCLUDED, exclusions, unknowns

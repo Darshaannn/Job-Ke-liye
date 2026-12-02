@@ -57,6 +57,8 @@ export interface MatchItem {
   source_board?: string;
   external_job_id?: string;
   description_text?: string;
+  verification_status?: string | null;
+  source_evidence?: string | null;
   posted_at?: string | null;
   updated_at: string;
 }

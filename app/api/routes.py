@@ -465,6 +465,8 @@ def list_matches(
                 source_board=board_id or "",
                 external_job_id=ext_id or "",
                 description_text=job.description_text or "",
+                verification_status=job.verification_status,
+                source_evidence=job.source_evidence,
                 posted_at=job.posted_at,
                 updated_at=row.updated_at,
             )
@@ -1941,6 +1943,8 @@ def get_queue_matches(
                 source_board=board_id or "",
                 external_job_id=ext_id or "",
                 description_text=job.description_text or "",
+                verification_status=job.verification_status,
+                source_evidence=job.source_evidence,
                 posted_at=job.posted_at,
                 updated_at=row.updated_at,
             )
@@ -2477,11 +2481,15 @@ def start_platform_search(
         )
     ).all()
     req_set = sorted(set(payload.platform_ids))
+    req_methods = sorted(set(payload.retrieval_methods))
     for t in active_tasks:
         try:
             t_raw = json.loads(t.payload_json or "{}")
             t_data = t_raw.get("request", t_raw)
-            if sorted(set(t_data.get("platform_ids", []))) == req_set:
+            if (
+                sorted(set(t_data.get("platform_ids", []))) == req_set
+                and sorted(set(t_data.get("retrieval_methods", ["email_alerts"]))) == req_methods
+            ):
                 return {
                     "task_id": t.id,
                     "status": t.status,

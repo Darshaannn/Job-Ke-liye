@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from urllib.parse import quote_plus
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from app.core.config import get_settings
 from app.models.discovery import Platform
 from app.models.foundation import SystemSetting
 
@@ -185,8 +186,15 @@ def build_platform_search_url(platform_id: str, domains: list[str], locations: l
 def serialize_platform(plat: Platform, gmail_state: str, domains: list[str], locations: list[str], min_stipend: int) -> dict:
     methods = json.loads(plat.supported_methods_json or "[]")
     search_info = build_platform_search_url(plat.platform_id, domains, locations, min_stipend)
-    # Determine honest available mode
-    if gmail_state == "connected" and "email_alerts" in methods:
+    # Determine honest available mode (Tavily web_search is independent of Gmail alerts)
+    has_tavily = bool(get_settings().tavily_api_key)
+    if has_tavily and gmail_state == "connected":
+        available_mode = "Web Search (Tavily) + Email Alerts"
+        conn_status = "connected"
+    elif has_tavily:
+        available_mode = "Web Search Ready (Tavily) | Email Alerts setup required"
+        conn_status = "ready"
+    elif gmail_state == "connected" and "email_alerts" in methods:
         available_mode = "Email alerts connected"
         conn_status = "connected"
     elif "email_alerts" in methods:

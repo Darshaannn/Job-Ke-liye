@@ -45,6 +45,8 @@ class MatchOut(BaseModel):
     source_board: str = ""
     external_job_id: str = ""
     description_text: str = ""
+    verification_status: str | None = None
+    source_evidence: str | None = None
     posted_at: datetime | None = None
     updated_at: datetime
 

@@ -119,9 +119,18 @@ def verify_posting_url_strict(url: str) -> str:
                 )
             ):
                 return "expired_closed"
-            # Require positive current listing evidence
-            positive_markers = ("apply", "job description", "responsibilities", "skills", "stipend", "internship")
-            if sum(1 for m in positive_markers if m in body_low) >= 2:
+            # Require listing-specific availability evidence (not generic words like 'apply' or 'skills')
+            listing_markers = (
+                "apply now",
+                "application deadline",
+                "posted on",
+                "stipend",
+                "job description",
+                "openings",
+                "duration",
+                "responsibilities",
+            )
+            if sum(1 for m in listing_markers if m in body_low) >= 2:
                 return "verified_open"
             return "needs_verification"
     except Exception:
