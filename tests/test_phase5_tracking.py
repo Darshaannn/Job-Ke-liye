@@ -595,7 +595,7 @@ class TestSchedulerSettings:
         freq_mock = MagicMock(); freq_mock.value_text = "daily"
         last_run_mock = MagicMock(); last_run_mock.value_text = old_dt
 
-        mock_db.scalar.side_effect = [enabled_mock, freq_mock, last_run_mock, None]
+        mock_db.scalar.side_effect = [enabled_mock, freq_mock, last_run_mock, None, None]
 
         plat_mock = MagicMock(); plat_mock.platform_id = "internshala"; plat_mock.enabled = True
         with patch("app.services.discovery_service.enqueue_task") as mock_enqueue, \
