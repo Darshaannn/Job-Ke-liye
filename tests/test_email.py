@@ -71,7 +71,7 @@ def _auth(client: TestClient) -> dict[str, str]:
     return {"X-CSRF-Token": resp.json()["csrf_token"]}
 
 
-def test_email_kill_switch_dry_run_idempotency_and_timeout(client: TestClient, db_session: Session):
+def test_email_kill_switch_dry_run_idempotency_and_timeout(client: TestClient, db_session: Session, monkeypatch):
     headers = _auth(client)
 
     comp = client.post(
@@ -110,6 +110,8 @@ def test_email_kill_switch_dry_run_idempotency_and_timeout(client: TestClient, d
     assert blocked.status_code == 403
 
     # 2. Disable kill switch -> DRY_RUN=true -> dry_run_ok
+    from app.core.config import get_settings
+    monkeypatch.setattr(get_settings(), "outbound_kill_switch", False)
     client.post("/api/v1/controls/kill-switch", headers=headers, json={"enabled": False})
     dry = client.post(
         "/api/v1/email/send",

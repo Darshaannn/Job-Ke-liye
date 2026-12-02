@@ -652,7 +652,7 @@ def check_and_trigger_scheduled_discovery(db) -> bool:
     discovery_service.enqueue_task(
         db,
         "platform_search",
-        json.dumps({"trigger": "scheduled", "platform_ids": enabled_ids, "retrieval_methods": ["email_alerts"]}),
+        json.dumps({"trigger": "scheduled", "platform_ids": enabled_ids, "retrieval_methods": ["web_search", "email_alerts"]}),
     )
     profile_service.set_text_control(db, "last_scheduled_discovery_at", datetime.now(UTC).isoformat())
     db.add(

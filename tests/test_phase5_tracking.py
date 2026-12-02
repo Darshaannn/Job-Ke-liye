@@ -597,8 +597,10 @@ class TestSchedulerSettings:
 
         mock_db.scalar.side_effect = [enabled_mock, freq_mock, last_run_mock, None]
 
+        plat_mock = MagicMock(); plat_mock.platform_id = "internshala"; plat_mock.enabled = True
         with patch("app.services.discovery_service.enqueue_task") as mock_enqueue, \
              patch("app.services.profile_service.set_text_control"), \
+             patch("app.services.platform_service.ensure_platforms_seeded", return_value=[plat_mock]), \
              patch("app.services.scheduler.PersistedEvent"):
             check_and_trigger_scheduled_discovery(mock_db)
             mock_enqueue.assert_called_once()
