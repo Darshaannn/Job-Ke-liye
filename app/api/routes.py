@@ -94,7 +94,7 @@ def issue_session(
         key=SESSION_COOKIE_NAME,
         value=session_id,
         httponly=True,
-        samesite="strict",
+        samesite="lax",
         secure=False,
     )
     response.set_cookie(
