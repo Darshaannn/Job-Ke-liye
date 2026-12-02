@@ -141,6 +141,11 @@ def verify_posting_url_strict(url: str) -> str:
                     "job is closed",
                     "internship has expired",
                     "position has been filled",
+                    "registration closed",
+                    "registrations closed",
+                    "opportunity has ended",
+                    "deadline has passed",
+                    "applications closed",
                 )
             ):
                 return "expired_closed"
@@ -270,6 +275,7 @@ def search_platform_vacancies(
                         "api_key": api_key,
                         "query": q,
                         "search_depth": "basic",
+                        "days": 7,
                         "max_results": 5,
                         "include_domains": allowed_domains,
                     },

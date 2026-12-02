@@ -2640,21 +2640,35 @@ export default function App() {
                         )}
                       </div>
 
-                      {c.technologies && c.technologies.length > 0 && (
-                        <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
-                          {c.technologies.slice(0, 6).map((tech, idx) => (
-                            <span key={idx} style={{ fontSize: 10, padding: "2px 6px", borderRadius: 4, backgroundColor: "#27272a", color: "#a1a1aa" }}>
-                              {tech}
-                            </span>
-                          ))}
-                        </div>
-                      )}
+                      {(() => {
+                        const techList = Array.isArray(c.technologies)
+                          ? c.technologies
+                          : typeof c.technologies === "string"
+                            ? (c.technologies as string).split(",").map((s) => s.trim()).filter(Boolean)
+                            : [];
+                        return techList.length > 0 ? (
+                          <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+                            {techList.slice(0, 6).map((tech, idx) => (
+                              <span key={idx} style={{ fontSize: 10, padding: "2px 6px", borderRadius: 4, backgroundColor: "#27272a", color: "#a1a1aa" }}>
+                                {tech}
+                              </span>
+                            ))}
+                          </div>
+                        ) : null;
+                      })()}
 
-                      {c.internship_opportunities && c.internship_opportunities.length > 0 && (
-                        <div style={{ fontSize: 11, color: "#38bdf8", backgroundColor: "#0284c715", padding: "4px 8px", borderRadius: 4 }}>
-                          <strong>Active Internships:</strong> {c.internship_opportunities.slice(0, 2).join(", ")}
-                        </div>
-                      )}
+                      {(() => {
+                        const oppList = Array.isArray(c.internship_opportunities)
+                          ? c.internship_opportunities
+                          : typeof c.internship_opportunities === "string"
+                            ? (c.internship_opportunities as string).split(",").map((s) => s.trim()).filter(Boolean)
+                            : [];
+                        return oppList.length > 0 ? (
+                          <div style={{ fontSize: 11, color: "#38bdf8", backgroundColor: "#0284c715", padding: "4px 8px", borderRadius: 4 }}>
+                            <strong>Active Internships:</strong> {oppList.slice(0, 2).join(", ")}
+                          </div>
+                        ) : null;
+                      })()}
 
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "auto", paddingTop: 8 }}>
                         {c.careers_url ? (
