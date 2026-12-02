@@ -63,7 +63,10 @@ def test_research_company_evidence_safe(db_session):
     db_session.add(company)
     db_session.commit()
 
-    with patch("app.services.outreach_service.fetch_safe_page_content") as mock_fetch:
+    with patch("app.services.outreach_service.fetch_safe_page_content") as mock_fetch, patch(
+        "app.core.config.get_settings"
+    ) as mock_settings:
+        mock_settings.return_value.tavily_api_key = ""
         mock_fetch.return_value = (
             "<html><body>"
             "<h1>About TestSafeCorp</h1>"

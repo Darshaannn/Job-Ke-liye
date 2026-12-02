@@ -1487,11 +1487,34 @@ def get_scheduler_settings(
     time_row = db.scalar(select(SystemSetting).where(SystemSetting.key == "scheduled_discovery_time"))
     last_run_row = db.scalar(select(SystemSetting).where(SystemSetting.key == "last_scheduled_discovery_at"))
 
+    enabled = bool(enabled_row.value_bool) if enabled_row else False
+    frequency = freq_row.value_text if freq_row and freq_row.value_text else "daily"
+    preferred_time = time_row.value_text if time_row and time_row.value_text else "09:00"
+    last_run_at = last_run_row.value_text if last_run_row else None
+
+    next_run_at: str | None = None
+    if enabled:
+        from datetime import datetime, timedelta
+        from zoneinfo import ZoneInfo
+
+        tz = ZoneInfo("Asia/Kolkata")
+        now_ist = datetime.now(tz)
+        try:
+            hh, mm = (int(x) for x in preferred_time.split(":", 1))
+        except Exception:
+            hh, mm = 9, 0
+        candidate = now_ist.replace(hour=hh, minute=mm, second=0, microsecond=0)
+        if candidate <= now_ist:
+            delta_days = 7 if frequency == "weekly" else 1
+            candidate = candidate + timedelta(days=delta_days)
+        next_run_at = candidate.isoformat()
+
     return {
-        "enabled": bool(enabled_row.value_bool) if enabled_row else False,
-        "frequency": freq_row.value_text if freq_row and freq_row.value_text else "daily",
-        "preferred_time": time_row.value_text if time_row and time_row.value_text else "09:00",
-        "last_run_at": last_run_row.value_text if last_run_row else None,
+        "enabled": enabled,
+        "frequency": frequency,
+        "preferred_time": preferred_time,
+        "last_run_at": last_run_at,
+        "next_run_at": next_run_at,
         "timezone": "Asia/Kolkata",
     }
 

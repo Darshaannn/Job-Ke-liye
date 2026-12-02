@@ -65,11 +65,36 @@ def get_search_budget(db: Session) -> dict[str, int]:
     }
 
 
-def _consume_credits(db: Session, count: int) -> None:
+def reserve_search_credits(db: Session, count: int) -> bool:
+    """Atomically reserve `count` Tavily credits using a row-level lock (FOR UPDATE).
+
+    Returns True if reservation succeeded within MONTHLY_CREDIT_LIMIT, False otherwise.
+    """
+    if count <= 0:
+        return True
     key = _monthly_credit_key()
-    budget = get_search_budget(db)
-    new_total = budget["credits_used"] + count
-    profile_service.set_text_control(db, key, str(new_total))
+    row = db.scalar(
+        select(SystemSetting).where(SystemSetting.key == key).with_for_update()
+    )
+    if row is None:
+        row = SystemSetting(key=key, value_text="0")
+        db.add(row)
+        db.flush()
+        row = db.scalar(
+            select(SystemSetting).where(SystemSetting.key == key).with_for_update()
+        )
+    used = int(row.value_text) if row and row.value_text and row.value_text.isdigit() else 0
+    if used + count > MONTHLY_CREDIT_LIMIT:
+        return False
+    assert row is not None
+    row.value_text = str(used + count)
+    db.flush()
+    return True
+
+
+def _consume_credits(db: Session, count: int) -> None:
+    if not reserve_search_credits(db, count):
+        raise RuntimeError(f"Monthly Tavily credit limit ({MONTHLY_CREDIT_LIMIT}) exceeded")
 
 
 def is_valid_posting_url(platform_id: str, url: str) -> bool:
@@ -119,16 +144,18 @@ def verify_posting_url_strict(url: str) -> str:
                 )
             ):
                 return "expired_closed"
-            # Require listing-specific availability evidence (not generic words like 'apply' or 'skills')
+            # Require listing-specific availability evidence; generic words like
+            # "Apply Now", "Job Description", and "Responsibilities" are insufficient.
             listing_markers = (
-                "apply now",
                 "application deadline",
+                "apply by",
+                "last date",
                 "posted on",
+                "number of openings",
+                "openings:",
                 "stipend",
-                "job description",
-                "openings",
                 "duration",
-                "responsibilities",
+                "actively hiring",
             )
             if sum(1 for m in listing_markers if m in body_low) >= 2:
                 return "verified_open"
@@ -141,10 +168,16 @@ def build_platform_queries(platform_id: str, domains: list[str], locations: list
     loc_str = "Mumbai OR Remote" if not locations else " OR ".join(
         "Mumbai" if "mumbai" in l.lower() else "Remote" for l in locations[:2]
     )
+    if domains:
+        mid = max(1, (len(domains) + 1) // 2)
+        group_a = " OR ".join(f"{d} Intern" for d in domains[:mid])
+        group_b = " OR ".join(f"{d} Intern" for d in domains[mid:]) if domains[mid:] else ""
+        queries = [f"{group_a} {loc_str}"]
+        if group_b:
+            queries.append(f"{group_b} {loc_str}")
+        return queries
     role_a = "Software Engineer Intern OR Full Stack Intern OR Python Intern"
     role_b = "Generative AI Intern OR Machine Learning Intern OR Data Science Intern"
-    if domains:
-        role_a = " OR ".join(f"{d} Intern" for d in domains[:3])
     return [f"{role_a} {loc_str}", f"{role_b} {loc_str}"]
 
 

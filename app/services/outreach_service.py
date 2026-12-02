@@ -169,6 +169,8 @@ def research_company_evidence(db: Session, company_id: int, force: bool = False)
     evidence_parts: list[str] = [
         f"Verified DB records: {len(jobs)} active jobs, {len(internships)} active internships ({now_iso[:10]})."
     ]
+    if domain:
+        evidence_parts.append(f"Official domain: {domain}.")
     fetched_summary = ""
 
     # 2. Bounded Tavily company & public recruiter research (max 2 basic credits)

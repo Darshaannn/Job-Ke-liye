@@ -71,12 +71,15 @@ def test_strict_verification_statuses(monkeypatch: pytest.MonkeyPatch):
                 return _MockResp(200, "<html><body>This job has expired.</body></html>")
             if "captcha" in url:
                 return _MockResp(200, "<html><body>Cloudflare verify you are human</body></html>")
-            return _MockResp(200, "<html><body>Job Description: Internship. Responsibilities & Skills. Apply now.</body></html>")
+            if "generic" in url:
+                return _MockResp(200, "<html><body>Job Description: Internship. Responsibilities & Skills. Apply now.</body></html>")
+            return _MockResp(200, "<html><body>Posted on 2026-12-01. Stipend: INR 15000/month. Application deadline: 2026-12-20.</body></html>")
 
     monkeypatch.setattr("httpx.Client", _MockClient)
     assert web_search_service.verify_posting_url_strict("https://example.com/empty200") == "needs_verification"
     assert web_search_service.verify_posting_url_strict("https://example.com/closed") == "expired_closed"
     assert web_search_service.verify_posting_url_strict("https://example.com/captcha") == "needs_verification"
+    assert web_search_service.verify_posting_url_strict("https://example.com/generic") == "needs_verification"
     assert web_search_service.verify_posting_url_strict("https://example.com/open") == "verified_open"
 
 
