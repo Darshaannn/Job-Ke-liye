@@ -1221,13 +1221,12 @@ export default function App() {
                           return;
                         }
                         setScanning(true);
-                        setScanMessage(`Starting platform discovery for: ${selectedIds.join(", ")}...`);
+                        setScanMessage(`Starting Tavily web discovery for: ${selectedIds.join(", ")}...`);
                         try {
                           const res = await startPlatformSearch({
                             platform_ids: selectedIds,
                             use_saved_preferences: true,
-                            retrieval_methods: ["email_alerts"],
-                            lookback_days: gmailLookbackDays,
+                            retrieval_methods: ["web_search"],
                           });
                           setActiveTaskId(res.task_id);
                           setActiveTaskStatus(res.status);

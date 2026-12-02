@@ -2558,6 +2558,15 @@ def quarantine_malformed_jobs(
     return {"quarantined_count": len(quarantined_ids), "job_ids": quarantined_ids}
 
 
+@api_router.get("/discovery/search-budget")
+def get_discovery_search_budget(
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> dict[str, int]:
+    from app.services import web_search_service
+    return web_search_service.get_search_budget(db)
+
+
 @api_router.post("/discovery/reprocess-alerts")
 def reprocess_platform_alerts(
     payload: dict[str, list[str]],

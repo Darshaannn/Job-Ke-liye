@@ -501,6 +501,10 @@ export function startPlatformSearch(payload: {
   });
 }
 
+export function fetchSearchBudget(): Promise<{ monthly_limit: number; credits_used: number; credits_remaining: number }> {
+  return apiFetch("/api/v1/discovery/search-budget");
+}
+
 export function revokeGmail(): Promise<{ status: string }> {
   return apiFetch("/api/v1/oauth/gmail/revoke", { method: "POST" });
 }

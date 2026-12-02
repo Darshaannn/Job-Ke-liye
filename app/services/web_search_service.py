@@ -1,0 +1,281 @@
+"""Tavily Web Search integration for independent internship discovery (Checkpoint 4A).
+
+- Uses TAVILY_API_KEY from .env.
+- Enforces basic search only, <= 12 requests/run, <= 600 credits/month.
+- Positive posting URL pattern matching & strict vacancy verification.
+"""
+
+from datetime import UTC, datetime
+import logging
+import re
+from urllib.parse import urlparse
+import httpx
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.core.config import get_settings
+from app.models.foundation import SystemSetting
+from app.services import profile_service
+from app.services.alert_parser import (
+    ParsedVacancy,
+    _extract_location_and_arrangement,
+    _extract_posting_id,
+    _extract_stipend,
+    is_valid_employer_name,
+    is_valid_job_title,
+)
+
+logger = logging.getLogger("careerpilot.web_search")
+
+TAVILY_ENDPOINT = "https://api.tavily.com/search"
+MAX_REQUESTS_PER_RUN = 12
+MONTHLY_CREDIT_LIMIT = 600
+
+PLATFORM_DOMAINS: dict[str, list[str]] = {
+    "internshala": ["internshala.com"],
+    "naukri": ["naukri.com"],
+    "indeed": ["in.indeed.com"],
+    "unstop": ["unstop.com"],
+    "wellfound": ["wellfound.com"],
+    "workindia": ["workindia.in"],
+}
+
+POSITIVE_POSTING_PATTERNS: dict[str, re.Pattern[str]] = {
+    "internshala": re.compile(r"internshala\.com/internship/detail/[a-z0-9-]+", re.I),
+    "naukri": re.compile(r"naukri\.com/job-listings-[a-z0-9-]+", re.I),
+    "indeed": re.compile(r"in\.indeed\.com/(?:viewjob|rc/clk)\?", re.I),
+    "unstop": re.compile(r"unstop\.com/internships/[a-z0-9-]+-\d+", re.I),
+    "wellfound": re.compile(r"wellfound\.com/jobs/\d+", re.I),
+    "workindia": re.compile(r"workindia\.in/jobs/[a-z0-9-]+", re.I),
+}
+
+
+def _monthly_credit_key() -> str:
+    return f"tavily_credits_{datetime.now(UTC).strftime('%Y_%m')}"
+
+
+def get_search_budget(db: Session) -> dict[str, int]:
+    key = _monthly_credit_key()
+    row = db.scalar(select(SystemSetting).where(SystemSetting.key == key))
+    used = int(row.value_text) if row and row.value_text and row.value_text.isdigit() else 0
+    return {
+        "monthly_limit": MONTHLY_CREDIT_LIMIT,
+        "credits_used": used,
+        "credits_remaining": max(0, MONTHLY_CREDIT_LIMIT - used),
+    }
+
+
+def _consume_credits(db: Session, count: int) -> None:
+    key = _monthly_credit_key()
+    budget = get_search_budget(db)
+    new_total = budget["credits_used"] + count
+    profile_service.set_text_control(db, key, str(new_total))
+
+
+def is_valid_posting_url(platform_id: str, url: str) -> bool:
+    if not url:
+        return False
+    parsed = urlparse(url.strip())
+    if parsed.scheme not in {"http", "https"}:
+        return False
+    host = (parsed.hostname or "").lower()
+    allowed = PLATFORM_DOMAINS.get(platform_id, [])
+    if not any(host == d or host.endswith("." + d) for d in allowed):
+        return False
+    pat = POSITIVE_POSTING_PATTERNS.get(platform_id)
+    if not pat:
+        return False
+    return bool(pat.search(url))
+
+
+def verify_posting_url_strict(url: str) -> str:
+    """Distinguish verified_open, needs_verification, and expired_closed.
+    HTTP 200 without positive listing evidence is NOT marked verified_open.
+    """
+    try:
+        with httpx.Client(timeout=6.0, follow_redirects=True) as client:
+            resp = client.get(
+                url,
+                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) CareerPilot/1.0"},
+            )
+            if resp.status_code in {404, 410}:
+                return "expired_closed"
+            if resp.status_code in {401, 403, 429, 503}:
+                return "needs_verification"
+            if resp.status_code != 200:
+                return "needs_verification"
+
+            body_low = resp.text[:35000].lower()
+            if any(k in body_low for k in ("captcha", "cloudflare", "verify you are human")):
+                return "needs_verification"
+            if any(
+                k in body_low
+                for k in (
+                    "no longer accepting applications",
+                    "this job has expired",
+                    "job is closed",
+                    "internship has expired",
+                    "position has been filled",
+                )
+            ):
+                return "expired_closed"
+            # Require positive current listing evidence
+            positive_markers = ("apply", "job description", "responsibilities", "skills", "stipend", "internship")
+            if sum(1 for m in positive_markers if m in body_low) >= 2:
+                return "verified_open"
+            return "needs_verification"
+    except Exception:
+        return "needs_verification"
+
+
+def build_platform_queries(platform_id: str, domains: list[str], locations: list[str]) -> list[str]:
+    loc_str = "Mumbai OR Remote" if not locations else " OR ".join(
+        "Mumbai" if "mumbai" in l.lower() else "Remote" for l in locations[:2]
+    )
+    role_a = "Software Engineer Intern OR Full Stack Intern OR Python Intern"
+    role_b = "Generative AI Intern OR Machine Learning Intern OR Data Science Intern"
+    if domains:
+        role_a = " OR ".join(f"{d} Intern" for d in domains[:3])
+    return [f"{role_a} {loc_str}", f"{role_b} {loc_str}"]
+
+
+def _extract_title_and_employer(raw_title: str, content: str) -> tuple[str | None, str | None]:
+    # Common patterns: "Role - Company" or "Role at Company | Platform"
+    clean_t = re.split(r"\s*\|\s*", raw_title)[0].strip()
+    m = re.match(r"^(?P<title>.+?)\s+(?:at|@|-|–)\s+(?P<company>[A-Za-z0-9\s&.,()-]{2,60})$", clean_t)
+    if m:
+        t = m.group("title").strip(" -–,.")
+        c = m.group("company").strip(" -–,.")
+        if is_valid_job_title(t) and is_valid_employer_name(c):
+            return t, c
+    # Fallback: check "at <Company>" in content
+    m2 = re.search(r"\bat\s+([A-Z][A-Za-z0-9\s&.,-]{2,45})", content[:300])
+    if m2 and is_valid_job_title(clean_t) and is_valid_employer_name(m2.group(1)):
+        return clean_t, m2.group(1).strip(" -–,.")
+    return None, None
+
+
+def search_platform_vacancies(
+    db: Session,
+    platform_id: str,
+    domains: list[str],
+    locations: list[str],
+    max_queries: int = 2,
+) -> dict[str, object]:
+    """Execute bounded Tavily basic search for a single platform."""
+    api_key = get_settings().tavily_api_key
+    if not api_key:
+        return {
+            "status": "blocked",
+            "error": "TAVILY_API_KEY is not configured in .env",
+            "queries_executed": 0,
+            "credits_consumed": 0,
+            "results_retrieved": 0,
+            "vacancies": [],
+        }
+
+    budget = get_search_budget(db)
+    if budget["credits_remaining"] <= 0:
+        return {
+            "status": "blocked",
+            "error": f"Monthly Tavily credit limit ({MONTHLY_CREDIT_LIMIT}) reached.",
+            "queries_executed": 0,
+            "credits_consumed": 0,
+            "results_retrieved": 0,
+            "vacancies": [],
+        }
+
+    allowed_domains = PLATFORM_DOMAINS.get(platform_id)
+    if not allowed_domains:
+        return {
+            "status": "blocked",
+            "error": f"Unknown platform: {platform_id}",
+            "queries_executed": 0,
+            "credits_consumed": 0,
+            "results_retrieved": 0,
+            "vacancies": [],
+        }
+
+    queries = build_platform_queries(platform_id, domains, locations)[: min(max_queries, budget["credits_remaining"], MAX_REQUESTS_PER_RUN)]
+    queries_executed = 0
+    credits_consumed = 0
+    results_retrieved = 0
+    vacancies: list[dict[str, object]] = []
+    seen_urls: set[str] = set()
+    errors: list[str] = []
+
+    with httpx.Client(timeout=15.0) as client:
+        for q in queries:
+            try:
+                resp = client.post(
+                    TAVILY_ENDPOINT,
+                    json={
+                        "api_key": api_key,
+                        "query": q,
+                        "search_depth": "basic",
+                        "max_results": 5,
+                        "include_domains": allowed_domains,
+                    },
+                )
+                queries_executed += 1
+                credits_consumed += 1
+                _consume_credits(db, 1)
+
+                if resp.status_code != 200:
+                    errors.append(f"Tavily HTTP {resp.status_code}")
+                    continue
+
+                results = resp.json().get("results", [])
+                results_retrieved += len(results)
+                for r in results:
+                    url = str(r.get("url", "")).strip()
+                    raw_title = str(r.get("title", "")).strip()
+                    content = str(r.get("content", "")).strip()
+                    if not url or url in seen_urls:
+                        continue
+                    seen_urls.add(url)
+
+                    if not is_valid_posting_url(platform_id, url):
+                        continue
+
+                    title, employer = _extract_title_and_employer(raw_title, content)
+                    if not title or not employer:
+                        continue
+
+                    ver_status = verify_posting_url_strict(url)
+                    if ver_status == "expired_closed":
+                        continue
+
+                    s_min, s_max, currency, period = _extract_stipend(content)
+                    loc, arr = _extract_location_and_arrangement(f"{raw_title} {content}")
+                    emp_type = "internship" if re.search(r"\b(intern|internship|internships)\b", f"{title} {content[:400]}", re.I) else "unknown"
+
+                    pv = ParsedVacancy(
+                        source_platform=platform_id,
+                        external_posting_id=_extract_posting_id(url),
+                        employer_name=employer,
+                        title=title,
+                        employment_type=emp_type,
+                        description=content[:2000],
+                        location=loc,
+                        work_arrangement=arr,
+                        stipend_min=s_min,
+                        stipend_max=s_max,
+                        currency=currency,
+                        compensation_period=period,
+                        original_posting_url=url,
+                        application_url=url,
+                        evidence=[f"Tavily web_search ({ver_status})"],
+                    )
+                    vacancies.append({"vacancy": pv, "verification_status": ver_status})
+            except Exception as exc:
+                errors.append(f"Tavily request error: {exc}")
+
+    return {
+        "status": "completed" if not errors else "partial",
+        "error": "; ".join(errors) if errors else None,
+        "queries_executed": queries_executed,
+        "credits_consumed": credits_consumed,
+        "results_retrieved": results_retrieved,
+        "vacancies": vacancies,
+    }

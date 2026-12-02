@@ -459,6 +459,60 @@ def execute_platform_search_sync(task_id: int) -> dict:
                         plat.last_failure_reason = err_msg
                         progress["errors"].append(err_msg)
 
+            if "web_search" in retrieval_methods:
+                from app.services import web_search_service
+                progress["retrieval_method"] = "web_search"
+                prefs = profile_service.read_preferences(db, enc)
+                domains = [str(d) for d in (getattr(prefs, "preferred_domains", None) or [])]
+                locations = [str(loc) for loc in prefs.allowed_locations]
+                ws_res = web_search_service.search_platform_vacancies(db, pid, domains, locations, max_queries=2)
+                progress["queries_executed"] = progress.get("queries_executed", 0) + int(str(ws_res.get("queries_executed") or 0))
+                progress["credits_consumed"] = progress.get("credits_consumed", 0) + int(str(ws_res.get("credits_consumed") or 0))
+                progress["results_retrieved"] = progress.get("results_retrieved", 0) + int(str(ws_res.get("results_retrieved") or 0))
+
+                if ws_res.get("status") == "blocked":
+                    msg = str(ws_res.get("error") or f"{plat.name}: Web search unavailable.")
+                    plat.last_failure_reason = msg
+                    progress["blocked_platforms"].append({"platform_id": pid, "reason": msg})
+                else:
+                    if ws_res.get("error"):
+                        progress["errors"].append(str(ws_res["error"]))
+                    raw_vacs = ws_res.get("vacancies", [])
+                    for item in (raw_vacs if isinstance(raw_vacs, list) else []):
+                        pv = item.get("vacancy") if isinstance(item, dict) else None
+                        ver_status = str(item.get("verification_status", "needs_verification")) if isinstance(item, dict) else "needs_verification"
+                        rec = discovery_service.convert_parsed_vacancy_to_normalized_record(pv)
+                        if rec is None:
+                            continue
+                        progress["valid_vacancies"] = progress.get("valid_vacancies", 0) + 1
+                        if ver_status == "verified_open":
+                            progress["verified_open"] = progress.get("verified_open", 0) + 1
+                        else:
+                            progress["needs_verification"] = progress.get("needs_verification", 0) + 1
+                        job, is_new = discovery_service.ingest_normalized_job(
+                            db, rec, source_platform=pid, retrieval_method="web_search"
+                        )
+                        if is_new:
+                            progress["genuine_listings_retrieved"] += 1
+                            if job.employment_type == "internship":
+                                plat.genuine_internships_retrieved += 1
+                            match_res = matching_service.score_job_for_profile(db, enc, job)
+                            if match_res.eligibility_status.value == "eligible":
+                                progress["recommended"] += 1
+                                progress["relevant_internships"] += 1
+                                plat.relevant_matches_count += 1
+                            elif match_res.eligibility_status.value == "review":
+                                progress["needs_review"] += 1
+                                progress["relevant_internships"] += 1
+                                plat.relevant_matches_count += 1
+                            else:
+                                progress["excluded"] += 1
+                        else:
+                            progress["duplicates"] += 1
+                    if not ws_res.get("error"):
+                        plat.last_successful_search = now
+                        plat.last_failure_reason = None
+
             if "authorized_search" in retrieval_methods:
                 progress["retrieval_method"] = "authorized_search"
                 # No free documented public search API exists for these platforms
