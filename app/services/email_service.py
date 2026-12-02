@@ -169,6 +169,7 @@ def get_gmail_status(db: Session) -> dict[str, object]:
         "status": "authorized",
         "account_email": conn.account_email,
         "scopes": granted_scopes,
+        "send_ready": "https://www.googleapis.com/auth/gmail.send" in granted_scopes,
         "last_synced_at": conn.last_synced_at.isoformat() if conn.last_synced_at else None,
         "has_credentials": True,
         "setup_instructions": None,
