@@ -2504,3 +2504,50 @@ def start_platform_search(
         "status": "queued",
         "platform_ids": req_set,
     }
+
+
+@api_router.get("/discovery/malformed-preview")
+def preview_malformed_jobs(
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    """Preview active jobs with invalid/malformed titles or employer names before quarantining."""
+    from app.services.alert_parser import is_valid_employer_name, is_valid_job_title
+
+    active_jobs = db.scalars(
+        select(Job).where(Job.is_archived == False).order_by(Job.id.desc()).limit(500)
+    ).all()
+    malformed = []
+    for j in active_jobs:
+        if not is_valid_job_title(j.title) or not is_valid_employer_name(j.company_name):
+            malformed.append({
+                "id": j.id,
+                "title": j.title,
+                "company_name": j.company_name,
+                "source_platform": j.source_platform,
+                "retrieval_method": j.retrieval_method,
+            })
+    return {"count": len(malformed), "items": malformed}
+
+
+@api_router.post("/discovery/quarantine-malformed")
+def quarantine_malformed_jobs(
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    """Archive malformed extracted jobs without deleting genuine records or approved history."""
+    from app.services.alert_parser import is_valid_employer_name, is_valid_job_title
+
+    approved_job_ids = set(
+        db.scalars(select(Match.job_id).where(Match.candidate_decision == "approved")).all()
+    )
+    active_jobs = db.scalars(select(Job).where(Job.is_archived == False)).all()
+    quarantined_ids: list[int] = []
+    for j in active_jobs:
+        if j.id in approved_job_ids:
+            continue
+        if not is_valid_job_title(j.title) or not is_valid_employer_name(j.company_name):
+            j.is_archived = True
+            quarantined_ids.append(j.id)
+    db.commit()
+    return {"quarantined_count": len(quarantined_ids), "job_ids": quarantined_ids}

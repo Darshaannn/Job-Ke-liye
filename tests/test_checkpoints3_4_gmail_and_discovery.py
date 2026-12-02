@@ -534,3 +534,31 @@ def test_worker_multipage_partial_sync_and_immutable_window(
     assert conn.last_synced_at is not None
     assert sync_state.next_page_token is None
     assert sync_state.last_successful_checkpoint_ts == orig_before_ts
+
+
+def test_rejects_malformed_sentences_and_locations_as_title_or_employer():
+    from app.services.alert_parser import is_valid_employer_name, is_valid_job_title
+
+    assert is_valid_job_title("Must be comfortable working from the office") is False
+    assert is_valid_employer_name("Malad West") is False
+    assert is_valid_job_title("for enthusiastic and passionate Flutter Developers to join our development team") is False
+    assert is_valid_employer_name("Crayon Infotech Pvt. Ltd. The ideal candidates should have a") is False
+
+    # Valid Naukri / Indeed / Unstop examples
+    assert is_valid_job_title("Flutter Developer Intern") is True
+    assert is_valid_employer_name("Crayon Infotech Pvt. Ltd.") is True
+
+    malformed_email = (
+        "Must be comfortable working from the office at Malad West\n\n"
+        "for enthusiastic and passionate Flutter Developers to join our development team at "
+        "Crayon Infotech Pvt. Ltd. The ideal candidates should have a\n\n"
+        "Flutter Developer Intern at Crayon Infotech Pvt. Ltd. - ₹12,000/month in Mumbai"
+    )
+    vacancies = parse_job_alert_email_multi(
+        subject="Naukri Job Alert",
+        body_text=malformed_email,
+        sender="Naukri <alerts@naukri.com>",
+    )
+    assert len(vacancies) == 1
+    assert vacancies[0].title == "Flutter Developer Intern"
+    assert vacancies[0].employer_name == "Crayon Infotech Pvt. Ltd"
