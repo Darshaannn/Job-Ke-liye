@@ -128,17 +128,29 @@ def _build_company_out(company: Company) -> CompanyOut:
     )
 
 
-def research_company_evidence(db: Session, company_id: int) -> CompanyOut:
+def research_company_evidence(db: Session, company_id: int, force: bool = False) -> CompanyOut:
     """
-    Evidence-based company research.
-    Queries official ATS vacancies, permitted public pages, and extracts genuine description,
-    technologies, and internship listings with real source URLs and timestamps.
+    Evidence-based company & recruiter research.
+    Uses 7-day cache to avoid repeated API consumption, plus bounded Tavily basic search (<= 2 credits)
+    when available, never inventing contacts or guessing emails.
     """
+    from datetime import timedelta
+    from app.core.config import get_settings
+    from app.services import web_search_service
+
     company = db.get(Company, company_id)
     if company is None:
         raise ValueError("Company not found")
 
     now = datetime.now(UTC)
+    if (
+        not force
+        and company.last_researched_at is not None
+        and (now - company.last_researched_at) < timedelta(days=7)
+        and company.evidence_summary
+    ):
+        return _build_company_out(company)
+
     now_iso = now.isoformat()
 
     # 1. Gather genuine vacancies from DB for this company
@@ -152,38 +164,93 @@ def research_company_evidence(db: Session, company_id: int) -> CompanyOut:
             if tech in t_lower:
                 extracted_techs.add(tech.capitalize())
 
-    # 2. Derive official domain and careers URL
     domain = company.official_domain
     careers_url = company.careers_url
-
     evidence_parts: list[str] = [
         f"Verified DB records: {len(jobs)} active jobs, {len(internships)} active internships ({now_iso[:10]})."
     ]
-
-    # If domain is present, attempt safe public About page check
     fetched_summary = ""
-    if domain:
-        about_url = f"https://{domain}/about"
-        content = fetch_safe_page_content(about_url)
-        if content:
-            evidence_parts.append(f"Retrieved official About page: {about_url}")
-            m = re.search(r'<meta\s+name=["\']description["\']\s+content=["\']([^"\']+)["\']', content, re.I)
-            if m:
-                fetched_summary = m.group(1).strip()
 
+    # 2. Bounded Tavily company & public recruiter research (max 2 basic credits)
+    tavily_key = get_settings().tavily_api_key
+    budget = web_search_service.get_search_budget(db)
+    if tavily_key and budget["credits_remaining"] >= 2:
+        try:
+            with httpx.Client(timeout=15.0) as client:
+                # Query 1: Official website & careers
+                web_search_service._consume_credits(db, 1)
+                db.flush()
+                r1 = client.post(
+                    web_search_service.TAVILY_ENDPOINT,
+                    json={
+                        "api_key": tavily_key,
+                        "query": f'"{company.name}" official website careers about',
+                        "search_depth": "basic",
+                        "max_results": 3,
+                    },
+                )
+                if r1.status_code == 200:
+                    for item in r1.json().get("results", []):
+                        u = str(item.get("url", "")).strip()
+                        c = str(item.get("content", "")).strip()
+                        if u and not domain and "linkedin.com" not in u and "unstop.com" not in u:
+                            domain = urlparse(u).hostname or domain
+                            evidence_parts.append(f"Tavily source: {u}")
+                        if "career" in u.lower() and not careers_url:
+                            careers_url = u
+                        if c and not fetched_summary:
+                            fetched_summary = c[:300]
+
+                # Query 2: Publicly listed HR / Hiring Manager LinkedIn profiles
+                web_search_service._consume_credits(db, 1)
+                db.flush()
+                r2 = client.post(
+                    web_search_service.TAVILY_ENDPOINT,
+                    json={
+                        "api_key": tavily_key,
+                        "query": f'"{company.name}" HR OR recruiter OR "talent acquisition" site:linkedin.com/in',
+                        "search_depth": "basic",
+                        "max_results": 3,
+                    },
+                )
+                if r2.status_code == 200:
+                    for item in r2.json().get("results", []):
+                        u = str(item.get("url", "")).strip()
+                        t = str(item.get("title", "")).strip()
+                        if "linkedin.com/in/" in u.lower() and t:
+                            name_part = t.split("-")[0].split("|")[0].strip()[:100]
+                            if name_part and not db.scalar(select(Contact).where(Contact.company_id == company.id, Contact.linkedin_url == u)):
+                                db.add(
+                                    Contact(
+                                        company_id=company.id,
+                                        full_name=name_part,
+                                        role_title="Recruiter / Hiring Contact (Public LinkedIn)",
+                                        linkedin_url=u,
+                                        source_url=u,
+                                        is_verified_hiring_contact=False,
+                                    )
+                                )
+                                evidence_parts.append(f"Public contact profile: {u}")
+        except Exception as exc:
+            logger.warning("Tavily company research error for %s: %s", company.name, exc)
+
+    if domain:
+        company.official_domain = domain
+    if careers_url:
+        company.careers_url = careers_url
     company.description = fetched_summary or (
-        f"{company.name} is a software and technology organization with {len(jobs)} publicly listed positions."
+        f"{company.name} is an organization with {len(jobs)} publicly listed positions."
     )
     company.technologies = ", ".join(sorted(extracted_techs)[:8]) if extracted_techs else "Software Development"
     company.industry = "Technology / Software"
     company.locations = ", ".join(sorted(set(j.location_text for j in jobs if j.location_text))[:5]) or "Global"
     company.internship_opportunities = (
         f"{len(internships)} internships listed: " + ", ".join(j.title for j in internships[:3])
-        if internships else "No active internships currently listed on public ATS boards."
+        if internships else "No active internships currently listed."
     )
     company.evidence_summary = " | ".join(evidence_parts)
     company.last_researched_at = now
-    company.verification_status = "verified"
+    company.verification_status = "verified" if domain else "unverified"
 
     profile_service.record_audit(db, "COMPANY_RESEARCHED", f"Researched company {company.name} (evidence recorded)")
     db.flush()
