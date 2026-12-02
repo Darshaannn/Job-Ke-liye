@@ -388,39 +388,31 @@ def score_job_with_context(
 
         tfidf_sim = compute_tfidf_similarity(ctx.candidate_text, job_text)
 
+        # Proposed weights: Technical skills 35%, Relevant projects 25%, Role alignment 20%, Experience 10%, Availability 10%
         skill_ratio = (len(matched_skills) / len(job_skills)) if job_skills else 0.5
-        skills_score = round(DIMENSION_WEIGHTS["skills"] * (0.7 * skill_ratio + 0.3 * tfidf_sim), 2)
-        projects_score = round(DIMENSION_WEIGHTS["projects"] * tfidf_sim, 2)
-        experience_score = round(
-            DIMENSION_WEIGHTS["experience"] * (1.0 if ctx.has_experience else 0.3),
-            2,
-        )
-        education_score = round(
-            DIMENSION_WEIGHTS["education"] * (1.0 if ctx.has_education else 0.0),
-            2,
-        )
-        loc_stipend_score = (
-            DIMENSION_WEIGHTS["location_stipend"]
-            if status == EligibilityStatus.ELIGIBLE
-            else (5.0 if status == EligibilityStatus.REVIEW else 0.0)
-        )
-        freshness_score = DIMENSION_WEIGHTS["freshness"] if job.posted_at is not None else 2.5
+        skills_score = round(35.0 * (0.7 * skill_ratio + 0.3 * tfidf_sim), 2)
+        projects_score = round(25.0 * min(1.0, (len(matched_fact_ids) / 3.0) * 0.6 + tfidf_sim * 0.4), 2)
+        role_hit = 1.0 if any(r.lower() in job.title.lower() for r in (ctx.target_roles or [])) else 0.4
+        role_score = round(20.0 * min(1.0, 0.5 * role_hit + 0.5 * tfidf_sim), 2)
+        experience_score = round(10.0 * (1.0 if ctx.has_experience else 0.3), 2)
+        availability_score = 10.0 if status == EligibilityStatus.ELIGIBLE else (5.0 if status == EligibilityStatus.REVIEW else 0.0)
 
         total_score = round(
-            min(
-                100.0,
-                max(
-                    0.0,
-                    skills_score
-                    + projects_score
-                    + experience_score
-                    + education_score
-                    + loc_stipend_score
-                    + freshness_score,
-                ),
-            ),
+            min(100.0, max(0.0, skills_score + projects_score + role_score + experience_score + availability_score)),
             2,
         )
+
+        reasons_to_apply: list[str] = []
+        if matched_skills:
+            reasons_to_apply.append(f"Matched {len(matched_skills)} skills: {', '.join(matched_skills[:5])}")
+        if matched_fact_ids:
+            reasons_to_apply.append(f"Aligned with {len(matched_fact_ids)} verified candidate facts/projects")
+        if role_hit >= 1.0:
+            reasons_to_apply.append("Strong role title alignment with target domains")
+
+        reasons_to_reconsider: list[str] = list(unknowns)
+        if gaps:
+            reasons_to_reconsider.append(f"Missing/unconfirmed skills: {', '.join(gaps[:5])}")
 
         explanation = MatchExplanation(
             matched_fact_ids=matched_fact_ids,
@@ -430,14 +422,15 @@ def score_job_with_context(
             exclusion_reasons=exclusions,
             evidence_snippets=[job.description_text[:200]] if job.description_text else [],
             dimension_scores={
-                "skills": skills_score,
-                "projects": projects_score,
+                "technical_skills": skills_score,
+                "relevant_projects": projects_score,
+                "role_alignment": role_score,
                 "experience": experience_score,
-                "education": education_score,
-                "location_stipend": loc_stipend_score,
-                "freshness": freshness_score,
+                "availability": availability_score,
             },
             tfidf_similarity=round(tfidf_sim, 4),
+            reasons_to_apply=reasons_to_apply,
+            reasons_to_reconsider=reasons_to_reconsider,
         )
 
     match_row = db.scalar(

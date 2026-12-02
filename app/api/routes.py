@@ -841,10 +841,24 @@ def approve_action_package(
 
 @api_router.get("/companies", response_model=list[CompanyOut])
 def list_companies(
+    include_legacy: bool = Query(default=False),
     _session: str = Depends(require_session),
     db: Session = Depends(get_db),
 ) -> list[CompanyOut]:
-    companies = db.scalars(select(Company).order_by(Company.name.asc())).all()
+    if include_legacy:
+        companies = db.scalars(select(Company).order_by(Company.name.asc())).all()
+    else:
+        active_company_names = set(
+            db.scalars(select(Job.company_name).where(Job.is_archived == False)).all()
+        )
+        outreach_company_ids = set(
+            db.scalars(select(OutreachDraft.company_id)).all()
+        )
+        companies = [
+            c
+            for c in db.scalars(select(Company).order_by(Company.name.asc())).all()
+            if c.name in active_company_names or c.id in outreach_company_ids
+        ]
     return [
         CompanyOut(
             id=c.id,

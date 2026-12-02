@@ -18,6 +18,8 @@ class MatchExplanation(BaseModel):
     evidence_snippets: list[str]
     dimension_scores: dict[str, float]
     tfidf_similarity: float
+    reasons_to_apply: list[str] = []
+    reasons_to_reconsider: list[str] = []
     disclaimer: str = "Heuristic fit score only; not an ATS guarantee or hiring probability."
 
 
