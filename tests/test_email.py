@@ -72,6 +72,16 @@ def _auth(client: TestClient) -> dict[str, str]:
 
 
 def test_email_kill_switch_dry_run_idempotency_and_timeout(client: TestClient, db_session: Session, monkeypatch):
+    from app.models.foundation import Profile
+    db_session.add(
+        Profile(
+            owner_id="local_user",
+            display_name="Test Candidate",
+            encrypted_contact_json="{}",
+            is_synthetic=False,
+        )
+    )
+    db_session.commit()
     headers = _auth(client)
 
     comp = client.post(
@@ -132,9 +142,16 @@ def test_email_kill_switch_dry_run_idempotency_and_timeout(client: TestClient, d
     # 4. Ambiguous timeout with DRY_RUN=false -> unconfirmed
     db_session.add(SystemSetting(key="dry_run", value_bool=False))
     db_session.commit()
+    approval_resp = client.post(
+        "/api/v1/email/approve",
+        headers=headers,
+        json={"draft_id": draft["id"]},
+    )
+    assert approval_resp.status_code == 200
+    nonce = approval_resp.json()["nonce"]
     res = send_outreach_email(
         db_session,
-        EmailSendRequest(draft_id=draft["id"], idempotency_key="idem-key-0002"),
+        EmailSendRequest(draft_id=draft["id"], idempotency_key="idem-key-0002", approval_nonce=nonce),
         FakeEmailTransport(should_timeout=True),
     )
     assert res.status == "unconfirmed"

@@ -907,7 +907,10 @@ def send_outreach_email(
         )
         if not approval:
             raise PermissionError("Approval nonce is invalid or already consumed.")
-        if approval.expires_at < datetime.now(UTC):
+        expires_at = approval.expires_at
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=UTC)
+        if expires_at < datetime.now(UTC):
             raise PermissionError("Approval nonce has expired.")
         if approval.candidate_revision != cand_revision:
             raise PermissionError("Candidate profile changed after approval was granted.")
