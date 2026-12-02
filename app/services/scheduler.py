@@ -649,10 +649,18 @@ def check_and_trigger_scheduled_discovery(db) -> bool:
     if not enabled_ids:
         return False
 
+    mode_row = db.scalar(select(SystemSetting).where(SystemSetting.key == "automation_mode"))
+    automation_mode = mode_row.value_text if mode_row and mode_row.value_text in {"discovery_only", "automatic_preparation", "approved_execution"} else "discovery_only"
+
     discovery_service.enqueue_task(
         db,
         "platform_search",
-        json.dumps({"trigger": "scheduled", "platform_ids": enabled_ids, "retrieval_methods": ["web_search", "email_alerts"]}),
+        json.dumps({
+            "trigger": "scheduled",
+            "platform_ids": enabled_ids,
+            "retrieval_methods": ["web_search", "email_alerts"],
+            "automation_mode": automation_mode,
+        }),
     )
     profile_service.set_text_control(db, "last_scheduled_discovery_at", datetime.now(UTC).isoformat())
     db.add(
