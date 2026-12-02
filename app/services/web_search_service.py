@@ -148,19 +148,29 @@ def build_platform_queries(platform_id: str, domains: list[str], locations: list
     return [f"{role_a} {loc_str}", f"{role_b} {loc_str}"]
 
 
+def _clean_employer_suffixes(employer: str) -> str:
+    # Strip trailing location/salary suffixes like " - Mumbai", " in Belapur, mumbai, Salary..."
+    e = re.split(r"\s+(?:in|at)\s+(?:Mumbai|Navi Mumbai|Thane|Belapur|Vashi|Andheri|Malad|Pune|Bengaluru|Bangalore|Delhi|Hyderabad|Remote)\b", employer, flags=re.I)[0]
+    e = re.split(r"\s*[-–|]\s*(?:Mumbai|Navi Mumbai|Thane|Remote|India)\b", e, flags=re.I)[0]
+    e = re.split(r",\s*Salary\b", e, flags=re.I)[0]
+    return e.strip(" -–,.")
+
+
 def _extract_title_and_employer(raw_title: str, content: str) -> tuple[str | None, str | None]:
     # Common patterns: "Role - Company" or "Role at Company | Platform"
     clean_t = re.split(r"\s*\|\s*", raw_title)[0].strip()
     m = re.match(r"^(?P<title>.+?)\s+(?:at|@|-|–)\s+(?P<company>[A-Za-z0-9\s&.,()-]{2,60})$", clean_t)
     if m:
         t = m.group("title").strip(" -–,.")
-        c = m.group("company").strip(" -–,.")
+        c = _clean_employer_suffixes(m.group("company"))
         if is_valid_job_title(t) and is_valid_employer_name(c):
             return t, c
     # Fallback: check "at <Company>" in content
     m2 = re.search(r"\bat\s+([A-Z][A-Za-z0-9\s&.,-]{2,45})", content[:300])
-    if m2 and is_valid_job_title(clean_t) and is_valid_employer_name(m2.group(1)):
-        return clean_t, m2.group(1).strip(" -–,.")
+    if m2:
+        c2 = _clean_employer_suffixes(m2.group(1))
+        if is_valid_job_title(clean_t) and is_valid_employer_name(c2):
+            return clean_t, c2
     return None, None
 
 
@@ -216,6 +226,11 @@ def search_platform_vacancies(
     with httpx.Client(timeout=15.0) as client:
         for q in queries:
             try:
+                # Atomic & persistent credit reservation BEFORE executing request
+                _consume_credits(db, 1)
+                db.flush()
+                queries_executed += 1
+                credits_consumed += 1
                 resp = client.post(
                     TAVILY_ENDPOINT,
                     json={
@@ -226,9 +241,6 @@ def search_platform_vacancies(
                         "include_domains": allowed_domains,
                     },
                 )
-                queries_executed += 1
-                credits_consumed += 1
-                _consume_credits(db, 1)
 
                 if resp.status_code != 200:
                     errors.append(f"Tavily HTTP {resp.status_code}")

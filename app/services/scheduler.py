@@ -492,9 +492,12 @@ def execute_platform_search_sync(task_id: int) -> dict:
                         job, is_new = discovery_service.ingest_normalized_job(
                             db, rec, source_platform=pid, retrieval_method="web_search"
                         )
+                        prev_ver = job.verification_status
                         job.verification_status = ver_status
                         if pv and hasattr(pv, "evidence") and pv.evidence:
                             job.source_evidence = "; ".join(pv.evidence)
+                        if not is_new and prev_ver != ver_status:
+                            matching_service.score_job_for_profile(db, enc, job)
                         if is_new:
                             progress["genuine_listings_retrieved"] += 1
                             if job.employment_type == "internship":
