@@ -602,12 +602,20 @@ def sync_gmail_job_alerts(
                         consent_row = db.scalar(select(SystemSetting).where(SystemSetting.key == "cloud_ai_consent"))
                         groq_key = get_settings().groq_api_key
                         if consent_row and consent_row.value_bool and groq_key:
-                            sanitized_body = re.sub(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", "[REDACTED_EMAIL]", body_text)
-                            sanitized_body = re.sub(r"\b\d{10,13}\b", "[REDACTED_PHONE]", sanitized_body)
+                            def _redact(s: str) -> str:
+                                s = re.sub(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", "[REDACTED_EMAIL]", s)
+                                return re.sub(r"\b\d{10,13}\b", "[REDACTED_PHONE]", s)
+
+                            sanitized_subject = _redact(subject)
+                            sanitized_body = _redact(body_text)
+                            sanitized_links = [
+                                (re.sub(r"([?&])(utm_[^=]+|tk|ref|token|sid)=[^&]*", "", href).rstrip("?&"), _redact(anc))
+                                for href, anc in html_links
+                            ]
                             groq_list = extract_vacancies_with_groq(
-                                subject=subject,
+                                subject=sanitized_subject,
                                 body_text=sanitized_body,
-                                html_links=html_links,
+                                html_links=sanitized_links,
                                 platform=pid,
                                 groq_api_key=groq_key,
                             )

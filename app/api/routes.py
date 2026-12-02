@@ -2532,21 +2532,21 @@ def preview_malformed_jobs(
 
 @api_router.post("/discovery/quarantine-malformed")
 def quarantine_malformed_jobs(
-    payload: dict[str, list[int]] | None = None,
+    payload: dict[str, list[int]],
     _session: str = Depends(require_session),
     db: Session = Depends(get_db),
 ) -> dict[str, object]:
-    """Archive malformed extracted jobs (only explicitly approved IDs if provided) while preserving history."""
+    """Archive only explicitly approved malformed job IDs while preserving history."""
     from app.services.alert_parser import is_valid_employer_name, is_valid_job_title
+
+    raw_ids = payload.get("job_ids") if isinstance(payload, dict) else None
+    if not raw_ids:
+        raise HTTPException(status_code=400, detail="Provide explicit job_ids to quarantine.")
 
     approved_job_ids = set(
         db.scalars(select(Match.job_id).where(Match.candidate_decision == "approved")).all()
     )
-    target_ids = set(payload.get("job_ids", [])) if payload and "job_ids" in payload else None
-    stmt = select(Job).where(Job.is_archived == False)
-    if target_ids is not None:
-        stmt = stmt.where(Job.id.in_(target_ids))
-    active_jobs = db.scalars(stmt).all()
+    active_jobs = db.scalars(select(Job).where(Job.is_archived == False, Job.id.in_(set(raw_ids)))).all()
     quarantined_ids: list[int] = []
     for j in active_jobs:
         if j.id in approved_job_ids:
@@ -2563,14 +2563,83 @@ def reprocess_platform_alerts(
     payload: dict[str, list[str]],
     _session: str = Depends(require_session),
     db: Session = Depends(get_db),
+    enc: EncryptionService = Depends(get_encryption_service),
 ) -> dict[str, object]:
-    """Controlled reprocessing of previously processed alerts for selected platforms without resetting checkpoints."""
-    from app.models.email import ProcessedGmailMessage
+    """Explicitly reprocess previously retrieved message IDs for the current Gmail account and selected platforms."""
+    from datetime import UTC, datetime
+    import httpx
+    from app.models.email import OAuthConnection, ProcessedGmailMessage
+    from app.services import matching_service
+    from app.services.alert_parser import extract_mime_content, parse_job_alert_email_multi
+
     platform_ids = [p.strip().lower() for p in payload.get("platform_ids", []) if p.strip()]
     if not platform_ids:
         raise HTTPException(status_code=400, detail="Provide platform_ids to reprocess.")
-    deleted = db.query(ProcessedGmailMessage).filter(
-        ProcessedGmailMessage.platform_id.in_(platform_ids)
-    ).delete(synchronize_session=False)
+
+    conn = db.scalar(select(OAuthConnection).where(OAuthConnection.provider == "gmail", OAuthConnection.revoked == False))
+    if not conn or not conn.account_email:
+        raise HTTPException(status_code=403, detail="Gmail is not connected.")
+
+    access_token = email_service.get_valid_gmail_access_token(db)
+    proc_rows = db.scalars(
+        select(ProcessedGmailMessage).where(
+            ProcessedGmailMessage.account_email == conn.account_email,
+            ProcessedGmailMessage.platform_id.in_(platform_ids),
+        )
+    ).all()
+
+    ingested_ids: list[int] = []
+    messages_reprocessed = 0
+    with httpx.Client(timeout=15.0) as client:
+        headers = {"Authorization": f"Bearer {access_token}"}
+        for pm in proc_rows:
+            get_resp = client.get(
+                f"https://gmail.googleapis.com/gmail/v1/users/me/messages/{pm.gmail_message_id}",
+                headers=headers,
+                params={"format": "full"},
+            )
+            if get_resp.status_code != 200:
+                continue
+            messages_reprocessed += 1
+            msg_data = get_resp.json()
+            internal_ms = msg_data.get("internalDate")
+            received_dt = (
+                datetime.fromtimestamp(int(internal_ms) / 1000.0, tz=UTC)
+                if internal_ms
+                else pm.received_at
+            )
+            msg_payload = msg_data.get("payload", {})
+            hdrs = {h.get("name", "").lower(): h.get("value", "") for h in msg_payload.get("headers", [])}
+            subject = hdrs.get("subject", "")
+            sender = hdrs.get("from", "")
+            body_text, html_links = extract_mime_content(msg_payload)
+
+            vacancies = parse_job_alert_email_multi(
+                subject=subject,
+                body_text=body_text,
+                html_links=html_links,
+                sender=sender,
+                platform_hint=pm.platform_id,
+                gmail_message_id=pm.gmail_message_id,
+                gmail_thread_id=pm.gmail_thread_id,
+                received_at=received_dt,
+            )
+            for v in vacancies:
+                rec = discovery_service.convert_parsed_vacancy_to_normalized_record(v)
+                if rec is None:
+                    continue
+                job, is_new = discovery_service.ingest_normalized_job(
+                    db, rec, source_platform=pm.platform_id, retrieval_method="email_alerts"
+                )
+                matching_service.score_job_for_profile(db, enc, job)
+                if is_new:
+                    ingested_ids.append(job.id)
+
     db.commit()
-    return {"status": "ready_for_reprocess", "platform_ids": platform_ids, "cleared_markers": deleted}
+    return {
+        "status": "reprocessed",
+        "platform_ids": platform_ids,
+        "messages_reprocessed": messages_reprocessed,
+        "new_jobs_ingested": len(ingested_ids),
+        "job_ids": ingested_ids,
+    }
