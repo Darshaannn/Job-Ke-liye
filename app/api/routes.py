@@ -1535,6 +1535,77 @@ def update_scheduler_settings(
     return {"status": "updated"}
 
 
+@api_router.get("/automation/config")
+def get_automation_config(
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    from app.models.foundation import SystemSetting
+
+    mode_row = db.scalar(select(SystemSetting).where(SystemSetting.key == "automation_mode"))
+    credits_row = db.scalar(select(SystemSetting).where(SystemSetting.key == "daily_credit_allocation"))
+    age_row = db.scalar(select(SystemSetting).where(SystemSetting.key == "max_posting_age_days"))
+    mode = mode_row.value_text if mode_row and mode_row.value_text in {"discovery_only", "automatic_preparation", "approved_execution"} else "discovery_only"
+    daily_credits = int(credits_row.value_text) if credits_row and credits_row.value_text and credits_row.value_text.isdigit() else 12
+    max_age = int(age_row.value_text) if age_row and age_row.value_text and age_row.value_text.isdigit() else 30
+    return {
+        "automation_mode": mode,
+        "daily_credit_allocation": daily_credits,
+        "max_posting_age_days": max_age,
+    }
+
+
+@api_router.put("/automation/config")
+def update_automation_config(
+    payload: dict,
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    if "automation_mode" in payload:
+        mode = str(payload["automation_mode"])
+        if mode not in {"discovery_only", "automatic_preparation", "approved_execution"}:
+            raise HTTPException(status_code=400, detail="Invalid automation_mode")
+        profile_service.set_text_control(db, "automation_mode", mode)
+    if "daily_credit_allocation" in payload:
+        profile_service.set_text_control(db, "daily_credit_allocation", str(max(1, min(12, int(payload["daily_credit_allocation"])))))
+    if "max_posting_age_days" in payload:
+        profile_service.set_text_control(db, "max_posting_age_days", str(max(1, int(payload["max_posting_age_days"]))))
+    db.commit()
+    return get_automation_config(_session=_session, db=db)
+
+
+@api_router.get("/automation/daily-summary")
+def get_automation_daily_summary(
+    _session: str = Depends(require_session),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    from sqlalchemy import func
+    from app.models.outreach import OutreachDraft
+    from app.models.email import EmailAttempt
+    from app.models.discovery import Task
+
+    summary = dashboard_summary(_session=_session, db=db)
+    counts: dict[str, int] = summary["counts"]  # type: ignore[assignment]
+    recruiter_emails_prepared = db.scalar(select(func.count(OutreachDraft.id)).where(OutreachDraft.channel == "email_draft")) or 0
+    recruiter_emails_sent = db.scalar(select(func.count(EmailAttempt.id)).where(EmailAttempt.status == "sent")) or 0
+    failed_ops = db.scalar(select(func.count(Task.id)).where(Task.status == "failed")) or 0
+
+    return {
+        "new_internships_discovered": counts.get("internships", 0),
+        "currently_open_internships": counts.get("internships", 0) - counts.get("excluded", 0),
+        "closed_and_expired_internships": counts.get("excluded", 0),
+        "relevant_internships": counts.get("eligible", 0),
+        "applications_prepared": counts.get("packages_prepared", 0),
+        "applications_awaiting_approval": counts.get("approved", 0),
+        "confirmed_applications": counts.get("confirmed_applications", 0),
+        "recruiter_emails_prepared": recruiter_emails_prepared,
+        "recruiter_emails_sent": recruiter_emails_sent,
+        "responses_received": counts.get("responses", 0),
+        "interview_opportunities": counts.get("interviews", 0),
+        "failed_operations": failed_ops,
+    }
+
+
 @api_router.get("/analytics/summary", response_model=analytics_service.AnalyticsSummaryOut)
 def get_analytics(
     _session: str = Depends(require_session),
