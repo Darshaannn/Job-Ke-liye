@@ -1083,10 +1083,11 @@ def send_email(
         .where(email_service.OAuthConnection.provider == "gmail", email_service.OAuthConnection.revoked == False)
         .order_by(email_service.OAuthConnection.id.desc())
     )
+    controls = profile_service.get_controls(db)
     access_token = None
-    if conn and conn.encrypted_tokens:
+    if conn and conn.encrypted_tokens and not controls.outbound_kill_switch and not controls.dry_run:
         scopes_str = getattr(conn, "scopes", "") or ""
-        if "gmail.send" not in scopes_str and not profile_service.get_controls(db).dry_run:
+        if "gmail.send" not in scopes_str:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail={"code": "GMAIL_SEND_SCOPE_REQUIRED", "message": "Reconnect Gmail with gmail.send permission."},
@@ -1094,11 +1095,10 @@ def send_email(
         try:
             access_token = email_service.get_valid_gmail_access_token(db, required_scope="gmail.send")
         except Exception as exc:
-            if not profile_service.get_controls(db).dry_run:
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail={"code": "GMAIL_RECONNECT_REQUIRED", "message": f"Gmail credential error: {exc}"},
-                ) from exc
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail={"code": "GMAIL_RECONNECT_REQUIRED", "message": f"Gmail credential error: {exc}"},
+            ) from exc
 
     transport = email_service.GmailTransport(access_token=access_token)
     try:
