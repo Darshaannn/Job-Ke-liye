@@ -51,3 +51,11 @@
 - **Approval & Vacancy Validation:** Enforced `is_archived`, `is_closed`, `verification_status == "expired_closed"`, timezone-aware `application_deadline`, `candidate_revision` matching, and `Job` row-level locking (`with_for_update()`) before consuming approval.
 - **Tests:** `tests/test_application.py` + `tests/test_preparation.py` (**6 passed**); `mypy app` (**0 issues**); `npm run build` (**passed**).
 - **PostgreSQL Concurrency Test:** **Passed** in an isolated PostgreSQL schema (`cp01_b01_conc_*`, dropped after test): two simultaneous confirmations for the same vacancy produced `[('OK', 'confirmed'), ('ERR', 'Duplicate application blocked: job already has a confirmed or uncertain application.')]` with `CONFIRMED_ROWS: 1` and `CONSUMED_APPROVALS: 1`.
+
+---
+
+## Checkpoint 01, Batch 02 (CP01-B02) Results
+
+- **Gmail Credentials (`app/api/routes.py`):** Updated `/api/v1/email/send` to decrypt `conn.encrypted_tokens` via `get_encryptor().decrypt(...)` instead of raw `json.loads(...)`.
+- **Search Credits Concurrency:** Verified in isolated PostgreSQL schema (`cp01_b02_cred_*`, dropped after test) with 1 credit remaining (`599/600`): two simultaneous workers returned `[True, False]` with `FINAL_USED: 600` (`LIMIT: 600`).
+- **Dashboard Counts (`app/api/routes.py`):** Updated `get_automation_daily_summary` so `closed_and_expired_internships` counts `Job.is_closed | Job.is_archived | Job.verification_status == "expired_closed"` separately from `excluded` eligibility.

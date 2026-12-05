@@ -1086,8 +1086,7 @@ def send_email(
     access_token = None
     if conn and conn.encrypted_tokens:
         try:
-            tokens = json.loads(conn.encrypted_tokens)
-            access_token = tokens.get("access_token")
+            access_token = email_service.get_valid_gmail_access_token(db)
         except Exception:
             pass
 
@@ -1601,10 +1600,17 @@ def get_automation_daily_summary(
     recruiter_emails_sent = db.scalar(select(func.count(EmailAttempt.id)).where(EmailAttempt.status == "sent")) or 0
     failed_ops = db.scalar(select(func.count(Task.id)).where(Task.status == "failed")) or 0
 
+    closed_and_expired = db.scalar(
+        select(func.count(Job.id)).where(
+            (Job.is_closed == True) | (Job.is_archived == True) | (Job.verification_status == "expired_closed")
+        )
+    ) or 0
+    total_internships = counts.get("internships", 0)
+
     return {
-        "new_internships_discovered": counts.get("internships", 0),
-        "currently_open_internships": counts.get("internships", 0) - counts.get("excluded", 0),
-        "closed_and_expired_internships": counts.get("excluded", 0),
+        "new_internships_discovered": total_internships,
+        "currently_open_internships": max(0, total_internships - closed_and_expired),
+        "closed_and_expired_internships": closed_and_expired,
         "relevant_internships": counts.get("eligible", 0),
         "applications_prepared": counts.get("packages_prepared", 0),
         "applications_awaiting_approval": counts.get("approved", 0),
