@@ -44,7 +44,7 @@
 
 ---
 
-## Checkpoint 01, Batch 01 (CP01-B01) Results
+## Checkpoint 01, Batch 01 (CP01-B01) Results — **ACCEPTED**
 
 - **Backend Platform Resolution:** `_resolve_job_source` in `app/services/application_service.py` resolves `JobOccurrence.apply_url` against exact `PERMITTED_DOMAINS`, rejects conflicting URLs, and rejects mismatched client `source_name` overrides.
 - **Synthetic Execution Removed:** Removed `synthetic_demo` / `demo-receipt-{pkg.id}` from production; separated `Manual Apply Handoff` (`manual_confirmed=false`) from `Confirm I Have Applied` (`manual_confirmed=true`) in `frontend/src/App.tsx`.

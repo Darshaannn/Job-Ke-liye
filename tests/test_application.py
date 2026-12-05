@@ -365,3 +365,56 @@ def test_stale_revisions_and_missing_url_on_known_platform(client: TestClient, d
     )
     assert stale.status_code == 403
     assert db_session.query(ApplicationAttempt).count() == 0
+
+
+def test_display_endpoints_apply_url_rules(client: TestClient, db_session: Session):
+    from app.models.matching import Match
+    from app.services.matching_service import MatchExplanation
+    exp_json = MatchExplanation(
+        matched_fact_ids=[], matched_skills=[], gaps=[], unknowns=[],
+        exclusion_reasons=[], evidence_snippets=[], dimension_scores={}, tfidf_similarity=0.0,
+    ).model_dump_json()
+
+    headers = _auth(client)
+    cases = [
+        ("disp-conflict", ["https://internshala.com/internship/detail/1", "https://internshala.com/internship/detail/2"], ""),
+        ("disp-identical", ["https://internshala.com/internship/detail/1", "  https://internshala.com/internship/detail/1  "], "https://internshala.com/internship/detail/1"),
+        ("disp-blank-plus", ["", "   ", "https://internshala.com/internship/detail/2"], "https://internshala.com/internship/detail/2"),
+        ("disp-unsupported", ["https://unknown-site.example/apply"], ""),
+    ]
+    for idx, (chash, urls, expected) in enumerate(cases):
+        job = Job(
+            canonical_hash=chash,
+            company_name="Acme",
+            title=f"Intern {idx}",
+            employment_type="internship",
+            location_text="Mumbai",
+            remote_scope="mumbai_hybrid",
+            description_text="Python",
+        )
+        db_session.add(job)
+        db_session.flush()
+        db_session.add(Match(job_id=job.id, profile_revision=1, eligibility_status="eligible", fit_score=80.0, candidate_decision="approved", explanation_json=exp_json))
+        for j, u in enumerate(urls):
+            db_session.add(JobOccurrence(job_id=job.id, source_id=1, external_job_id=f"{chash}-{j}", apply_url=u))
+        db_session.commit()
+
+        det = client.get(f"/api/v1/jobs/{job.id}/details", headers=headers)
+        assert det.status_code == 200
+        assert det.json()["apply_url"] == expected
+
+    m_resp = client.get("/api/v1/matches?eligibility=eligible", headers=headers)
+    assert m_resp.status_code == 200
+    by_hash = {item["job_title"]: item["apply_url"] for item in m_resp.json()["items"]}
+    assert by_hash["Intern 0"] == ""
+    assert by_hash["Intern 1"] == "https://internshala.com/internship/detail/1"
+    assert by_hash["Intern 2"] == "https://internshala.com/internship/detail/2"
+    assert by_hash["Intern 3"] == ""
+
+    q_resp = client.get("/api/v1/queue/matches", headers=headers)
+    assert q_resp.status_code == 200
+    q_by_title = {item["job_title"]: item["apply_url"] for item in q_resp.json()}
+    assert q_by_title["Intern 0"] == ""
+    assert q_by_title["Intern 1"] == "https://internshala.com/internship/detail/1"
+    assert q_by_title["Intern 2"] == "https://internshala.com/internship/detail/2"
+    assert q_by_title["Intern 3"] == ""

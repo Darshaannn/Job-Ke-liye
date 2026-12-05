@@ -54,6 +54,22 @@ class ApplicationExecuteResult(BaseModel):
     detail: str = ""
 
 
+def resolve_display_apply_url(urls: list[str | None]) -> str:
+    """Return a single validated, supported apply_url or '' if blank/conflicting/unsupported."""
+    distinct = list(dict.fromkeys((u or "").strip() for u in urls if (u or "").strip()))
+    if len(distinct) != 1:
+        return ""
+    candidate = distinct[0]
+    parsed = urlparse(candidate)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        return ""
+    host = parsed.hostname.lower()
+    for domains in PERMITTED_DOMAINS.values():
+        if any(host == d or host.endswith("." + d) for d in domains):
+            return candidate
+    return ""
+
+
 def _resolve_job_source(db: Session, job: Job) -> tuple[str, str | None]:
     occs = db.scalars(
         select(JobOccurrence)

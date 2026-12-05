@@ -438,8 +438,17 @@ def list_matches(
     stmt = stmt.order_by(order_col, Match.id.desc())
     stmt = stmt.offset((page - 1) * page_size).limit(page_size)
 
+    from app.services.application_service import resolve_display_apply_url
+    rows_all = db.execute(stmt).all()
+    job_ids_page = [job.id for _, job, *_ in rows_all]
+    urls_by_job: dict[int, list[str | None]] = {}
+    if job_ids_page:
+        for jid, u in db.execute(select(JobOccurrence.job_id, JobOccurrence.apply_url).where(JobOccurrence.job_id.in_(job_ids_page))).all():
+            urls_by_job.setdefault(jid, []).append(u)
+
     items: list[MatchOut] = []
-    for row, job, apply_url, orig_url, ext_id, src_name, board_id in db.execute(stmt).all():
+    for row, job, apply_url, orig_url, ext_id, src_name, board_id in rows_all:
+        apply_url = resolve_display_apply_url(urls_by_job.get(job.id, []))
         items.append(
             MatchOut(
                 id=row.id,
@@ -581,9 +590,9 @@ def get_job_details(
     job = db.get(Job, job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
+    from app.services.application_service import resolve_display_apply_url
     occ_urls = db.scalars(select(JobOccurrence.apply_url).where(JobOccurrence.job_id == job.id)).all()
-    distinct_urls = list(dict.fromkeys((u or "").strip() for u in occ_urls if (u or "").strip()))
-    occ = distinct_urls[0] if len(distinct_urls) == 1 else ""
+    occ = resolve_display_apply_url(list(occ_urls))
     return {
         "id": job.id,
         "company_name": job.company_name,
@@ -2026,8 +2035,17 @@ def get_queue_matches(
         .order_by(Match.decided_at.desc().nullslast(), Match.fit_score.desc())
     )
 
+    from app.services.application_service import resolve_display_apply_url
+    rows_all = db.execute(stmt).all()
+    job_ids_page = [job.id for _, job, *_ in rows_all]
+    urls_by_job: dict[int, list[str | None]] = {}
+    if job_ids_page:
+        for jid, u in db.execute(select(JobOccurrence.job_id, JobOccurrence.apply_url).where(JobOccurrence.job_id.in_(job_ids_page))).all():
+            urls_by_job.setdefault(jid, []).append(u)
+
     items: list[MatchOut] = []
-    for row, job, apply_url, orig_url, ext_id, src_name, board_id in db.execute(stmt).all():
+    for row, job, apply_url, orig_url, ext_id, src_name, board_id in rows_all:
+        apply_url = resolve_display_apply_url(urls_by_job.get(job.id, []))
         items.append(
             MatchOut(
                 id=row.id,
