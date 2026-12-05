@@ -1616,7 +1616,7 @@ def get_automation_daily_summary(
             Job.employment_type == "internship",
             Job.is_closed == False,
             Job.is_archived == False,
-            Job.verification_status != "expired_closed",
+            (Job.verification_status.is_(None) | (Job.verification_status != "expired_closed")),
         )
     ) or 0
     closed_and_expired = db.scalar(
