@@ -2140,7 +2140,7 @@ export default function App() {
                             )}
 
                             {/* Apply Now */}
-                            {m.apply_url && (
+                            {m.apply_url ? (
                               <a
                                 href={m.apply_url}
                                 target="_blank"
@@ -2161,6 +2161,19 @@ export default function App() {
                                 <span>Apply Now</span>
                                 <ExternalLink size={12} />
                               </a>
+                            ) : (
+                              <span
+                                style={{
+                                  padding: "6px 12px",
+                                  backgroundColor: "#f59e0b20",
+                                  color: "#f59e0b",
+                                  borderRadius: 6,
+                                  fontSize: 12,
+                                  fontWeight: 600,
+                                }}
+                              >
+                                Review required
+                              </span>
                             )}
 
                             {/* Full Job Details */}

@@ -457,9 +457,11 @@ def score_job_with_context(
     if flush:
         db.flush()
 
-    occ = db.scalar(
-        select(JobOccurrence.apply_url).where(JobOccurrence.job_id == job.id).limit(1)
-    )
+    occ_urls = db.scalars(
+        select(JobOccurrence.apply_url).where(JobOccurrence.job_id == job.id).order_by(JobOccurrence.id.asc())
+    ).all()
+    distinct_urls = list(dict.fromkeys((u or "").strip() for u in occ_urls if (u or "").strip()))
+    occ = distinct_urls[0] if len(distinct_urls) == 1 else None
 
     return MatchOut(
         id=match_row.id if match_row.id else 0,
