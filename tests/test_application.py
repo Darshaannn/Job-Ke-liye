@@ -328,3 +328,39 @@ def test_conflicting_links_expired_closed_and_historical_confirm(client: TestCli
     )
     assert same_ok.status_code == 200
     assert same_ok.json()["status"] == "handed_off"
+
+
+def test_stale_revisions_and_missing_url_on_known_platform(client: TestClient, db_session: Session):
+    from app.models.foundation import Profile
+    from app.models.application import ApplicationAttempt
+
+    headers = _auth(client)
+
+    # 1. Missing URL on a known discovery platform -> 403
+    pkg_id, nonce = _setup_job_pkg(
+        client,
+        db_session,
+        headers,
+        canonical_hash="known-plat-no-url",
+        apply_url=None,
+    )
+    resp = client.post(
+        "/api/v1/applications/execute",
+        headers=headers,
+        json={"package_id": pkg_id, "approval_nonce": nonce, "idempotency_key": "idem-no-url-known"},
+    )
+    assert resp.status_code == 403
+
+    # 2. Stale candidate revision -> 403
+    pkg2, nonce2 = _setup_job_pkg(client, db_session, headers, canonical_hash="stale-rev-1")
+    prof = db_session.query(Profile).filter(Profile.owner_id == "local_user").one()
+    prof.revision = prof.revision + 1
+    db_session.commit()
+
+    stale = client.post(
+        "/api/v1/applications/execute",
+        headers=headers,
+        json={"package_id": pkg2, "approval_nonce": nonce2, "idempotency_key": "idem-stale-rev-1"},
+    )
+    assert stale.status_code == 403
+    assert db_session.query(ApplicationAttempt).count() == 0

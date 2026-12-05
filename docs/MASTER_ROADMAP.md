@@ -40,3 +40,14 @@
 4. **Application Packages:** Existing package uses `deterministic_template_v2`; Groq connectivity succeeds in frontend, awaiting explicit user cloud consent and end-to-end wiring (**CP03**).
 5. **Active Resume:** Existing active resume is available (**CP03**).
 6. **Outreach & Submissions:** Manual outreach workflow requires replacement with verified channel + `gmail.send` OAuth flow (**CP04/CP05**); `0` confirmed real applications.
+
+
+---
+
+## Checkpoint 01, Batch 01 (CP01-B01) Results
+
+- **Backend Platform Resolution:** `_resolve_job_source` in `app/services/application_service.py` resolves `JobOccurrence.apply_url` against exact `PERMITTED_DOMAINS`, rejects conflicting URLs, and rejects mismatched client `source_name` overrides.
+- **Synthetic Execution Removed:** Removed `synthetic_demo` / `demo-receipt-{pkg.id}` from production; separated `Manual Apply Handoff` (`manual_confirmed=false`) from `Confirm I Have Applied` (`manual_confirmed=true`) in `frontend/src/App.tsx`.
+- **Approval & Vacancy Validation:** Enforced `is_archived`, `is_closed`, `verification_status == "expired_closed"`, timezone-aware `application_deadline`, `candidate_revision` matching, and `Job` row-level locking (`with_for_update()`) before consuming approval.
+- **Tests:** `tests/test_application.py` + `tests/test_preparation.py` (**6 passed**); `mypy app` (**0 issues**); `npm run build` (**passed**).
+- **PostgreSQL Concurrency Test Blocker:** `psycopg.errors.InsufficientPrivilege: permission denied to create database` when attempting to create an isolated PostgreSQL test database.
