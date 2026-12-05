@@ -5,7 +5,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.responses import StreamingResponse
-from sqlalchemy import func, select, text, update
+from sqlalchemy import case, func, select, text, update
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
@@ -386,7 +386,7 @@ def list_matches(
     occ_sub = (
         select(
             JobOccurrence.job_id,
-            func.min(JobOccurrence.apply_url).label("apply_url"),
+            case((func.count(func.distinct(JobOccurrence.apply_url)) == 1, func.min(JobOccurrence.apply_url)), else_="").label("apply_url"),
             func.min(JobOccurrence.original_posting_url).label("original_posting_url"),
             func.min(JobOccurrence.external_job_id).label("external_job_id"),
             func.min(Source.name).label("source_name"),
@@ -581,7 +581,9 @@ def get_job_details(
     job = db.get(Job, job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
-    occ = db.scalar(select(JobOccurrence.apply_url).where(JobOccurrence.job_id == job.id).limit(1))
+    occ_urls = db.scalars(select(JobOccurrence.apply_url).where(JobOccurrence.job_id == job.id)).all()
+    distinct_urls = list(dict.fromkeys((u or "").strip() for u in occ_urls if (u or "").strip()))
+    occ = distinct_urls[0] if len(distinct_urls) == 1 else ""
     return {
         "id": job.id,
         "company_name": job.company_name,
@@ -1991,7 +1993,7 @@ def get_queue_matches(
     occ_sub = (
         select(
             JobOccurrence.job_id,
-            func.min(JobOccurrence.apply_url).label("apply_url"),
+            case((func.count(func.distinct(JobOccurrence.apply_url)) == 1, func.min(JobOccurrence.apply_url)), else_="").label("apply_url"),
             func.min(JobOccurrence.original_posting_url).label("original_posting_url"),
             func.min(JobOccurrence.external_job_id).label("external_job_id"),
             func.min(Source.name).label("source_name"),
