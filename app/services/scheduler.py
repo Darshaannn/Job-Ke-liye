@@ -467,7 +467,7 @@ def execute_platform_search_sync(task_id: int) -> dict:
                 prefs = profile_service.read_preferences(db, enc)
                 domains = [str(d) for d in (getattr(prefs, "preferred_domains", None) or [])]
                 locations = [str(loc) for loc in prefs.allowed_locations]
-                ws_res = web_search_service.search_platform_vacancies(db, pid, domains, locations, max_queries=2, request_id=f"task-{task.id}")
+                ws_res = web_search_service.search_platform_vacancies(db, pid, domains, locations, max_queries=2, request_id=f"task-{task.id}", days=lookback_days)
                 progress["queries_executed"] = progress.get("queries_executed", 0) + int(str(ws_res.get("queries_executed") or 0))
                 progress["credits_consumed"] = progress.get("credits_consumed", 0) + int(str(ws_res.get("credits_consumed") or 0))
                 progress["results_retrieved"] = progress.get("results_retrieved", 0) + int(str(ws_res.get("results_retrieved") or 0))

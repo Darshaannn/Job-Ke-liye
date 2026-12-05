@@ -90,3 +90,11 @@
 - **Unstop:** Public internship listings (`unstop.com/internships`); no public candidate-application API documented (`unknown`).
 - **Wellfound:** Wellfound Terms (`wellfound.com/terms`); no public candidate-application API documented (`unknown`).
 - **WorkIndia:** Public job listings (`workindia.in`); no public candidate-application API documented (`unknown`).
+
+---
+
+## Checkpoint 02 (CP02) — Discovery Freshness and Cost Control
+
+- **Configurable Freshness:** `search_platform_vacancies` accepts `days` (default `7`, bounded `1..30`) and `scheduler.py` passes `lookback_days`.
+- **Pre-Fetch Closed-Listing Filter:** Known closed, archived, `expired_closed`, or past-deadline `JobOccurrence.apply_url` records are skipped before `verify_posting_url_strict` (avoiding per-listing HTTP fetches).
+- **Test:** `test_cp02_freshness_days_and_skip_known_closed_before_fetch` verified `days=14` in Tavily payload and `closed_url not in fetched_urls`.

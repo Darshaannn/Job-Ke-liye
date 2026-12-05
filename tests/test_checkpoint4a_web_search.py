@@ -191,3 +191,67 @@ def test_search_platform_vacancies_replay_skips_provider_call(db_session: Sessio
     after = web_search_service.get_search_budget(db_session)["credits_used"]
     assert calls == 1
     assert after == before + 1
+
+
+def test_cp02_freshness_days_and_skip_known_closed_before_fetch(db_session: Session, monkeypatch):
+    from app.models.discovery import JobOccurrence
+    from app.models.matching import Job
+    from app.services import web_search_service
+
+    closed_url = "https://internshala.com/internship/detail/closed-python-intern-123"
+    open_url = "https://internshala.com/internship/detail/open-python-intern-456"
+
+    job = Job(
+        canonical_hash="cp02-closed-1",
+        company_name="ClosedCo",
+        title="Python Intern",
+        employment_type="internship",
+        location_text="Mumbai",
+        remote_scope="mumbai_hybrid",
+        description_text="Python",
+        is_closed=True,
+    )
+    db_session.add(job)
+    db_session.flush()
+    db_session.add(JobOccurrence(job_id=job.id, source_id=1, external_job_id="cp02-c1", apply_url=closed_url))
+    db_session.commit()
+
+    seen_payloads = []
+    fetched_urls = []
+
+    class _MockResp:
+        status_code = 200
+        def json(self):
+            return {
+                "results": [
+                    {"url": closed_url, "title": "Python Intern - ClosedCo", "content": "Stipend 10000"},
+                    {"url": open_url, "title": "Python Intern - OpenCo", "content": "Stipend 15000"},
+                ]
+            }
+
+    class _MockClient:
+        def __init__(self, *args, **kwargs):
+            pass
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            pass
+        def post(self, url, json=None, **kwargs):
+            seen_payloads.append(json)
+            return _MockResp()
+
+    def _mock_verify(u: str) -> str:
+        fetched_urls.append(u)
+        return "verified_open"
+
+    monkeypatch.setattr("httpx.Client", _MockClient)
+    monkeypatch.setattr(web_search_service, "verify_posting_url_strict", _mock_verify)
+    monkeypatch.setattr(web_search_service.get_settings(), "tavily_api_key", "test-key")
+
+    res = web_search_service.search_platform_vacancies(
+        db_session, "internshala", ["Python"], ["Mumbai"], max_queries=1, days=14
+    )
+    assert seen_payloads[0]["days"] == 14
+    assert closed_url not in fetched_urls
+    assert open_url in fetched_urls
+    assert len(res["vacancies"]) == 1

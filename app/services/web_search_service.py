@@ -227,6 +227,7 @@ def search_platform_vacancies(
     locations: list[str],
     max_queries: int = 2,
     request_id: str | None = None,
+    days: int = 7,
 ) -> dict[str, object]:
     """Execute bounded Tavily basic search for a single platform."""
     api_key = get_settings().tavily_api_key
@@ -287,7 +288,7 @@ def search_platform_vacancies(
                         "api_key": api_key,
                         "query": q,
                         "search_depth": "basic",
-                        "days": 7,
+                        "days": max(1, min(30, int(days))),
                         "max_results": 5,
                         "include_domains": allowed_domains,
                     },
@@ -313,6 +314,27 @@ def search_platform_vacancies(
                     title, employer = _extract_title_and_employer(raw_title, content)
                     if not title or not employer:
                         continue
+
+                    # Pre-fetch filter: skip known closed/archived/expired URLs without per-listing fetch
+                    from app.models.discovery import JobOccurrence
+                    from app.models.matching import Job
+                    existing_job = db.scalar(
+                        select(Job)
+                        .join(JobOccurrence, JobOccurrence.job_id == Job.id)
+                        .where(JobOccurrence.apply_url == url)
+                        .limit(1)
+                    )
+                    if existing_job is not None:
+                        dl = existing_job.application_deadline
+                        if dl is not None and dl.tzinfo is None:
+                            dl = dl.replace(tzinfo=UTC)
+                        if (
+                            existing_job.is_closed
+                            or existing_job.is_archived
+                            or existing_job.verification_status == "expired_closed"
+                            or (dl is not None and dl < datetime.now(UTC))
+                        ):
+                            continue
 
                     ver_status = verify_posting_url_strict(url)
                     if ver_status == "expired_closed":
