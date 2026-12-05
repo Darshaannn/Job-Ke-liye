@@ -61,17 +61,15 @@ def _resolve_job_source(db: Session, job: Job) -> tuple[str, str | None]:
         .order_by(JobOccurrence.id.desc())
     )
     apply_url = occ.apply_url if occ else None
-    if apply_url:
-        parsed = urlparse(apply_url.strip())
-        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-            raise PermissionError("Invalid application destination URL.")
-        host = parsed.hostname.lower()
-        for source_key, domains in PERMITTED_DOMAINS.items():
-            if any(host == d or host.endswith("." + d) for d in domains):
-                return source_key, apply_url
-    sp = (getattr(job, "source_platform", None) or "").strip().lower()
-    if sp in SOURCE_CAPABILITIES:
-        return sp, apply_url
+    if not apply_url:
+        return "unsupported", None
+    parsed = urlparse(apply_url.strip())
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise PermissionError("Invalid application destination URL.")
+    host = parsed.hostname.lower()
+    for source_key, domains in PERMITTED_DOMAINS.items():
+        if any(host == d or host.endswith("." + d) for d in domains):
+            return source_key, apply_url
     return "unsupported", apply_url
 
 
@@ -90,11 +88,20 @@ def execute_application(db: Session, req: ApplicationExecuteRequest) -> Applicat
     if pkg is None:
         raise ValueError("ActionPackage not found.")
 
-    job = db.get(Job, pkg.job_id)
+    job = db.scalar(select(Job).where(Job.id == pkg.job_id).with_for_update())
     if job is None:
         raise ValueError("Associated job not found.")
-    if not getattr(job, "is_active", True):
-        raise PermissionError("Cannot execute application for archived, closed, or expired job.")
+    if not req.manual_confirmed:
+        if getattr(job, "is_archived", False) or getattr(job, "is_closed", False):
+            raise PermissionError("Cannot execute application for archived or closed job.")
+        if getattr(job, "verification_status", "") == "expired_closed":
+            raise PermissionError("Cannot execute application for expired job.")
+        deadline = getattr(job, "application_deadline", None)
+        if deadline is not None:
+            if deadline.tzinfo is None:
+                deadline = deadline.replace(tzinfo=UTC)
+            if deadline < datetime.now(UTC):
+                raise PermissionError("Cannot execute application: application deadline has passed.")
 
     from app.models.foundation import Profile
     profile = db.scalar(select(Profile).where(Profile.owner_id == "local_user"))
