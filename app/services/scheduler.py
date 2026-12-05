@@ -658,7 +658,7 @@ def check_and_trigger_scheduled_discovery(db) -> bool:
         json.dumps({
             "trigger": "scheduled",
             "platform_ids": enabled_ids,
-            "retrieval_methods": ["web_search", "email_alerts"],
+            "retrieval_methods": ["web_search"],
             "automation_mode": automation_mode,
         }),
     )
