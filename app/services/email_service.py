@@ -306,7 +306,7 @@ def exchange_gmail_code(db: Session, code: str, state: str, session_id: str | No
     return {"status": "connected", "account_email": user_email}
 
 
-def get_valid_gmail_access_token(db: Session, force_refresh: bool = False) -> str:
+def get_valid_gmail_access_token(db: Session, force_refresh: bool = False, required_scope: str = "gmail.readonly") -> str:
     """Decrypts Gmail tokens and refreshes access_token if expired or force_refresh=True."""
     from app.core.encryption import EncryptionService, OSKeyringAdapter
 

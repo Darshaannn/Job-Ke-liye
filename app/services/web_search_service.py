@@ -100,8 +100,8 @@ def reserve_search_credits(db: Session, count: int, request_id: str | None = Non
     return True
 
 
-def _consume_credits(db: Session, count: int) -> None:
-    if not reserve_search_credits(db, count):
+def _consume_credits(db: Session, count: int, request_id: str | None = None) -> None:
+    if not reserve_search_credits(db, count, request_id=request_id):
         raise RuntimeError(f"Monthly Tavily credit limit ({MONTHLY_CREDIT_LIMIT}) exceeded")
 
 

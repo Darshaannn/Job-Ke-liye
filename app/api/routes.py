@@ -1092,7 +1092,7 @@ def send_email(
                 detail={"code": "GMAIL_SEND_SCOPE_REQUIRED", "message": "Reconnect Gmail with gmail.send permission."},
             )
         try:
-            access_token = email_service.get_valid_gmail_access_token(db)
+            access_token = email_service.get_valid_gmail_access_token(db, required_scope="gmail.send")
         except Exception as exc:
             if not profile_service.get_controls(db).dry_run:
                 raise HTTPException(
