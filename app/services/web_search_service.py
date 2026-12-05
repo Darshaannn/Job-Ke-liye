@@ -275,6 +275,8 @@ def search_platform_vacancies(
             try:
                 # Atomic & persistent credit reservation BEFORE executing request
                 req_key = f"{request_id}:{platform_id}:{q_idx}" if request_id else None
+                if req_key and db.scalar(select(SystemSetting).where(SystemSetting.key == f"tavily_res_{req_key}")) is not None:
+                    continue
                 _consume_credits(db, 1, request_id=req_key)
                 db.commit()
                 queries_executed += 1

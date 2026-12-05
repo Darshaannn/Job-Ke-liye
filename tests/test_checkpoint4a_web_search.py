@@ -159,3 +159,35 @@ def test_reserve_search_credits_idempotent_with_request_id(db_session: Session):
     assert reserve_search_credits(db_session, 1, request_id="stable-req-001") is True
     after = get_search_budget(db_session)["credits_used"]
     assert after == before + 1
+
+
+def test_search_platform_vacancies_replay_skips_provider_call(db_session: Session, monkeypatch):
+    from app.services import web_search_service
+
+    calls = 0
+
+    class _MockResp:
+        status_code = 200
+        def json(self):
+            return {"results": []}
+
+    class _MockClient:
+        def __init__(self, *args, **kwargs):
+            pass
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            pass
+        def post(self, *args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return _MockResp()
+
+    monkeypatch.setattr("httpx.Client", _MockClient)
+    monkeypatch.setattr(web_search_service.get_settings(), "tavily_api_key", "test-key")
+    before = web_search_service.get_search_budget(db_session)["credits_used"]
+    web_search_service.search_platform_vacancies(db_session, "internshala", ["Python"], ["Mumbai"], max_queries=1, request_id="replay-task-1")
+    web_search_service.search_platform_vacancies(db_session, "internshala", ["Python"], ["Mumbai"], max_queries=1, request_id="replay-task-1")
+    after = web_search_service.get_search_budget(db_session)["credits_used"]
+    assert calls == 1
+    assert after == before + 1
