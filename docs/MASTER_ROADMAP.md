@@ -59,3 +59,26 @@
 - **Gmail Credentials (`app/api/routes.py`):** Updated `/api/v1/email/send` to decrypt `conn.encrypted_tokens` via `get_encryptor().decrypt(...)` instead of raw `json.loads(...)`.
 - **Search Credits Concurrency:** Verified in isolated PostgreSQL schema (`cp01_b02_cred_*`, dropped after test) with 1 credit remaining (`599/600`): two simultaneous workers returned `[True, False]` with `FINAL_USED: 600` (`LIMIT: 600`).
 - **Dashboard Counts (`app/api/routes.py`):** Updated `get_automation_daily_summary` so `closed_and_expired_internships` counts `Job.is_closed | Job.is_archived | Job.verification_status == "expired_closed"` separately from `excluded` eligibility.
+
+---
+
+## Checkpoint 01, Batch 03 (CP01-B03) Results
+
+- **Scheduled Discovery:** Retired `email_alerts` from `check_and_trigger_scheduled_discovery` in `app/services/scheduler.py` (`retrieval_methods: ["web_search"]`), preserving historical records and Gmail sending.
+- **React ErrorBoundary:** Added `ErrorBoundary` in `frontend/src/main.tsx` with recovery button; `npm run build` passed (`dist/assets/index-Bwjr53y7.js 368.66 kB`).
+- **Windows Startup Scripts:** Live start/stop/restart script verification was not executed in this turn.
+
+---
+
+## Checkpoint 01, Batch 04 (CP01-B04) — Six-Platform Feasibility Matrix
+
+| Platform | Discovery | Vacancy Details Access | Application Method | Required Access | Fallback |
+| --- | --- | --- | --- | --- | --- |
+| **Internshala** | Tavily `basic` search (`internshala.com/internship/detail/`) | Public listing HTML (`verify_posting_url_strict`) | `MANUAL` (no public apply API) | Candidate browser session | Manual handoff + user confirmation |
+| **Naukri** | Tavily `basic` search (`naukri.com/job-listings-`) | Public/JS-rendered listing (often anti-bot/403) | `MANUAL` (no public apply API) | Candidate browser session | Manual handoff + user confirmation |
+| **Indeed India** | Tavily `basic` search (`in.indeed.com/viewjob`) | Often Cloudflare-gated (`needs_verification`) | `MANUAL` (Indeed Apply requires partner API) | Partner API (unavailable) | Manual handoff + user confirmation |
+| **Unstop** | Tavily `basic` search (`unstop.com/internships/`) | Public listing HTML + deadline markers | `MANUAL` (no public apply API) | Candidate browser session | Manual handoff + user confirmation |
+| **Wellfound** | Tavily `basic` search (`wellfound.com/jobs/`) | Often login/anti-bot gated | `MANUAL` (no public apply API) | Candidate browser session | Manual handoff + user confirmation |
+| **WorkIndia** | Tavily `basic` search (`workindia.in/jobs/`) | Public listing HTML | `MANUAL` (no public apply API) | Candidate browser session | Manual handoff + user confirmation |
+
+**CP02 Priority:** Build **Internshala** and **Unstop** adapters first (cleanest public listing URLs and deadline/stipend markers), followed by **WorkIndia**.
