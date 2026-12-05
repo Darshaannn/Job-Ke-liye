@@ -516,7 +516,7 @@ export function fetchAnalytics(): Promise<AnalyticsSummary> {
 }
 
 export function importManualJob(payload: {
-  source_name: string;
+  source_name?: string;
   external_job_id: string;
   company_name: string;
   title: string;
@@ -741,7 +741,7 @@ export function executeApplication(payload: {
   package_id: number;
   approval_nonce: string;
   idempotency_key: string;
-  source_name: string;
+  source_name?: string;
   manual_confirmed: boolean;
 }): Promise<{ status: string; proof_kind: string }> {
   return apiFetch("/api/v1/applications/execute", {

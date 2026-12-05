@@ -7,13 +7,16 @@ from app.models.preparation import ActionPackage, Approval
 from app.services import profile_service
 
 SOURCE_CAPABILITIES: dict[str, str] = {
-    "linkedin": "MANUAL",
-    "wellfound": "MANUAL",
+    "internshala": "MANUAL",
+    "naukri": "MANUAL",
     "indeed": "MANUAL",
-    "greenhouse": "READ_ONLY",
-    "lever": "READ_ONLY",
-    "ashby": "READ_ONLY",
-    "synthetic_demo": "PERMITTED_WRITE",
+    "unstop": "MANUAL",
+    "wellfound": "MANUAL",
+    "workindia": "MANUAL",
+    "linkedin": "MANUAL",
+    "greenhouse": "ASSISTED",
+    "lever": "ASSISTED",
+    "ashby": "ASSISTED",
 }
 
 
@@ -22,7 +25,7 @@ class ApplicationExecuteRequest(BaseModel):
     package_id: int
     approval_nonce: str = Field(min_length=8, max_length=64)
     idempotency_key: str = Field(min_length=8, max_length=64)
-    source_name: str = Field(min_length=1, max_length=64)
+    source_name: str | None = Field(default=None, max_length=64)
     manual_confirmed: bool = False
 
 
@@ -37,8 +40,10 @@ class ApplicationExecuteResult(BaseModel):
 
 def execute_application(db: Session, req: ApplicationExecuteRequest) -> ApplicationExecuteResult:
     controls = profile_service.get_controls(db)
-    if controls.outbound_kill_switch and req.source_name != "linkedin":
+    if controls.outbound_kill_switch:
         raise PermissionError("Outbound kill switch is active; execution blocked.")
+    if req.source_name and req.source_name.lower() == "synthetic_demo":
+        raise PermissionError("Synthetic demo execution is disabled in production.")
 
     existing = db.scalar(
         select(ApplicationAttempt).where(ApplicationAttempt.idempotency_key == req.idempotency_key)
@@ -69,7 +74,8 @@ def execute_application(db: Session, req: ApplicationExecuteRequest) -> Applicat
     # Consume one-time nonce
     approval.revoked = True
 
-    capability = SOURCE_CAPABILITIES.get(req.source_name.lower(), "DISABLED")
+    source_key = (req.source_name or "manual").lower()
+    capability = SOURCE_CAPABILITIES.get(source_key, "DISABLED")
     if capability == "DISABLED" or capability == "READ_ONLY":
         raise PermissionError(f"Source '{req.source_name}' has capability {capability}; write blocked.")
 

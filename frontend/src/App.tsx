@@ -761,7 +761,6 @@ export default function App() {
         package_id: pkg.id,
         approval_nonce: pkg.approval_nonce,
         idempotency_key: `hand-off-${pkg.id}-${Date.now()}`,
-        source_name: "linkedin",
         manual_confirmed: manualConfirmed,
       });
       alert(`Application handoff executed: ${res.status} (proof: ${res.proof_kind})`);
