@@ -1,8 +1,10 @@
 from datetime import UTC, datetime
+from urllib.parse import urlparse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from app.models.application import ApplicationAttempt
+from app.models.matching import Job
 from app.models.preparation import ActionPackage, Approval
 from app.services import profile_service
 
@@ -38,10 +40,24 @@ class ApplicationExecuteResult(BaseModel):
     detail: str = ""
 
 
+def _resolve_job_source(db: Session, job_id: int) -> str:
+    job = db.get(Job, job_id)
+    if job is None:
+        raise ValueError("Associated job not found.")
+    sp = (getattr(job, "source_platform", None) or "").strip().lower()
+    if sp in SOURCE_CAPABILITIES:
+        return sp
+    for url_attr in ("apply_url", "posting_url", "source_url"):
+        raw = getattr(job, url_attr, None) or ""
+        host = (urlparse(raw).hostname or "").lower()
+        for key in SOURCE_CAPABILITIES:
+            if key in host:
+                return key
+    return sp or "unsupported"
+
+
 def execute_application(db: Session, req: ApplicationExecuteRequest) -> ApplicationExecuteResult:
     controls = profile_service.get_controls(db)
-    if controls.outbound_kill_switch:
-        raise PermissionError("Outbound kill switch is active; execution blocked.")
     if req.source_name and req.source_name.lower() == "synthetic_demo":
         raise PermissionError("Synthetic demo execution is disabled in production.")
 
@@ -53,46 +69,78 @@ def execute_application(db: Session, req: ApplicationExecuteRequest) -> Applicat
 
     pkg = db.get(ActionPackage, req.package_id)
     if pkg is None:
-        raise ValueError("ActionPackage not found")
+        raise ValueError("ActionPackage not found.")
+
+    from app.models.foundation import Profile
+    profile = db.scalar(select(Profile).where(Profile.owner_id == "local_user"))
+    if not profile or profile.is_synthetic:
+        raise PermissionError("Application execution blocked: candidate profile is unconfigured or synthetic.")
+
+    # Duplicate confirmed/uncertain application prevention across all packages for the same job
+    prior_confirmed = db.scalar(
+        select(ApplicationAttempt)
+        .join(ActionPackage, ApplicationAttempt.package_id == ActionPackage.id)
+        .where(
+            ActionPackage.job_id == pkg.job_id,
+            ApplicationAttempt.status.in_(["confirmed", "uncertain"]),
+        )
+    )
+    if prior_confirmed is not None:
+        raise PermissionError("Duplicate application blocked: job already has a confirmed or uncertain application.")
+
+    resolved_source = _resolve_job_source(db, pkg.job_id)
+    if req.source_name and req.source_name.strip().lower() != resolved_source:
+        raise PermissionError(
+            f"Client source '{req.source_name}' does not match stored job source '{resolved_source}'."
+        )
+
+    capability = SOURCE_CAPABILITIES.get(resolved_source, "UNSUPPORTED")
+    if capability == "UNSUPPORTED":
+        raise PermissionError(f"Source '{resolved_source}' is UNSUPPORTED; action required.")
 
     approval = db.scalar(
         select(Approval).where(
-            Approval.package_id == pkg.id,
             Approval.nonce == req.approval_nonce,
+            Approval.package_id == pkg.id,
+            Approval.revoked == False,
         )
     )
-    if approval is None or approval.revoked:
-        raise PermissionError("Approval missing, revoked, or already consumed.")
-    expires = approval.expires_at
-    if expires.tzinfo is None:
-        expires = expires.replace(tzinfo=UTC)
-    if expires < datetime.now(UTC):
+    if approval is None:
+        raise PermissionError("Invalid or revoked approval nonce.")
+    exp = approval.expires_at
+    if exp.tzinfo is None:
+        exp = exp.replace(tzinfo=UTC)
+    if exp < datetime.now(UTC):
         raise PermissionError("Approval expired.")
     if approval.payload_hash != pkg.payload_hash or approval.attachment_hash != pkg.attachment_hash:
         raise PermissionError("Package mutated after approval.")
 
-    # Consume one-time nonce
+    # External writes are blocked by kill switch; read-only manual/assisted handoff is allowed
+    is_external_write = False
+    if is_external_write and controls.outbound_kill_switch:
+        raise PermissionError("Outbound kill switch is active; execution blocked.")
+
+    # Consume one-time nonce only after all validations pass
     approval.revoked = True
 
-    source_key = (req.source_name or "manual").lower()
-    capability = SOURCE_CAPABILITIES.get(source_key, "DISABLED")
-    if capability == "DISABLED" or capability == "READ_ONLY":
-        raise PermissionError(f"Source '{req.source_name}' has capability {capability}; write blocked.")
-
-    if capability == "MANUAL":
-        status_val = "confirmed" if req.manual_confirmed else "handed_off"
-        proof = "user_reported" if req.manual_confirmed else "manual_handoff"
+    if capability in {"MANUAL", "ASSISTED"}:
+        if req.manual_confirmed:
+            status_val = "confirmed"
+            proof = "user_reported"
+        else:
+            status_val = "handed_off"
+            proof = "assisted_handoff" if capability == "ASSISTED" else "manual_handoff"
         attempt = ApplicationAttempt(
             package_id=pkg.id,
             idempotency_key=req.idempotency_key,
-            source_name=req.source_name,
+            source_name=resolved_source,
             source_capability=capability,
             status=status_val,
             proof_kind=proof,
             receipt_id=None,
         )
         db.add(attempt)
-        profile_service.record_audit(db, "APP_MANUAL_HANDOFF", f"Manual handoff status={status_val}")
+        profile_service.record_audit(db, "APP_HANDOFF", f"{proof} source={resolved_source} status={status_val}")
         db.flush()
         return ApplicationExecuteResult(
             attempt_id=attempt.id,
@@ -101,45 +149,4 @@ def execute_application(db: Session, req: ApplicationExecuteRequest) -> Applicat
             proof_kind=proof,
         )
 
-    # PERMITTED_WRITE (synthetic_demo)
-    if controls.dry_run:
-        attempt = ApplicationAttempt(
-            package_id=pkg.id,
-            idempotency_key=req.idempotency_key,
-            source_name=req.source_name,
-            source_capability=capability,
-            status="dry_run_ok",
-            proof_kind="dry_run",
-            receipt_id=None,
-            error_detail="DRY_RUN=true; simulated submission skipped",
-        )
-        db.add(attempt)
-        db.flush()
-        return ApplicationExecuteResult(
-            attempt_id=attempt.id,
-            source_capability=capability,
-            status="dry_run_ok",
-            proof_kind="dry_run",
-            detail=attempt.error_detail,
-        )
-
-    receipt = f"demo-receipt-{pkg.id}"
-    attempt = ApplicationAttempt(
-        package_id=pkg.id,
-        idempotency_key=req.idempotency_key,
-        source_name=req.source_name,
-        source_capability=capability,
-        status="confirmed",
-        proof_kind="synthetic_receipt",
-        receipt_id=receipt,
-    )
-    db.add(attempt)
-    profile_service.record_audit(db, "APP_DEMO_SUBMITTED", f"Simulated submission receipt={receipt}")
-    db.flush()
-    return ApplicationExecuteResult(
-        attempt_id=attempt.id,
-        source_capability=capability,
-        status="confirmed",
-        proof_kind="synthetic_receipt",
-        receipt_id=receipt,
-    )
+    raise PermissionError(f"No automatic submission adapter for '{resolved_source}'.")

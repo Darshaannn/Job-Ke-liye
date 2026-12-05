@@ -516,7 +516,7 @@ export function fetchAnalytics(): Promise<AnalyticsSummary> {
 }
 
 export function importManualJob(payload: {
-  source_name?: string;
+  source_name: string;
   external_job_id: string;
   company_name: string;
   title: string;
