@@ -149,3 +149,13 @@ def test_web_search_extraction_and_deduplication(db_session: Session, monkeypatc
     assert new2 is False
     assert j1.id == j2.id
     assert j1.retrieval_method == "web_search"
+
+
+def test_reserve_search_credits_idempotent_with_request_id(db_session: Session):
+    from app.services.web_search_service import reserve_search_credits, get_search_budget
+
+    before = get_search_budget(db_session)["credits_used"]
+    assert reserve_search_credits(db_session, 1, request_id="stable-req-001") is True
+    assert reserve_search_credits(db_session, 1, request_id="stable-req-001") is True
+    after = get_search_budget(db_session)["credits_used"]
+    assert after == before + 1
