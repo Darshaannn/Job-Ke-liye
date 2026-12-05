@@ -2500,10 +2500,16 @@ export default function App() {
                                     Approve Package
                                   </button>
                                   <button
-                                    onClick={() => handleExecuteApplication(existingPkg, true)}
+                                    onClick={() => handleExecuteApplication(existingPkg, false)}
                                     style={{ padding: "4px 10px", backgroundColor: C.indigo, color: "#fff", border: "none", borderRadius: 4, cursor: "pointer", fontSize: 12, fontWeight: 600 }}
                                   >
                                     Manual Apply Handoff
+                                  </button>
+                                  <button
+                                    onClick={() => handleExecuteApplication(existingPkg, true)}
+                                    style={{ padding: "4px 10px", backgroundColor: "#16a34a", color: "#fff", border: "none", borderRadius: 4, cursor: "pointer", fontSize: 12, fontWeight: 600 }}
+                                  >
+                                    Confirm I Have Applied
                                   </button>
                                 </div>
                               </div>

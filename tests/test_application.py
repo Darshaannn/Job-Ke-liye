@@ -4,72 +4,50 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.api.routes import get_encryption_service
-from app.core.encryption import EncryptionService, KeyringAdapter
-from app.core.security import clear_local_sessions
 from app.db.session import Base, get_db
-from app.main import create_app
-from app.models.foundation import SystemSetting
+from app.main import app
+from app.models.discovery import JobOccurrence
 from app.models.matching import Job
 
 
-class FakeKeyring(KeyringAdapter):
-    def __init__(self) -> None:
-        self.store: dict[tuple[str, str], str] = {}
-
-    def get_key(self, service: str, username: str) -> str | None:
-        return self.store.get((service, username))
-
-    def set_key(self, service: str, username: str, key: str) -> None:
-        self.store[(service, username)] = key
-
-
-@pytest.fixture()
+@pytest.fixture
 def db_session():
     engine = create_engine(
-        "sqlite+pysqlite:///:memory:",
+        "sqlite://",
         connect_args={"check_same_thread": False},
         poolclass=StaticPool,
-        future=True,
     )
-    Base.metadata.create_all(engine)
-    SessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False, expire_on_commit=False)
-    session = SessionLocal()
+    Base.metadata.create_all(bind=engine)
+    TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+    db = TestingSessionLocal()
     try:
-        yield session
+        yield db
     finally:
-        session.close()
-        Base.metadata.drop_all(engine)
+        db.close()
 
 
-@pytest.fixture()
+@pytest.fixture
 def client(db_session: Session):
-    clear_local_sessions()
-    app = create_app()
-
     def override_get_db():
         try:
             yield db_session
-            db_session.commit()
-        except Exception:
-            db_session.rollback()
-            raise
+        finally:
+            pass
 
-    fake_enc = EncryptionService(FakeKeyring(), auto_provision=True)
     app.dependency_overrides[get_db] = override_get_db
-    app.dependency_overrides[get_encryption_service] = lambda: fake_enc
     with TestClient(app) as c:
         yield c
+    app.dependency_overrides.clear()
 
 
 def _auth(client: TestClient) -> dict[str, str]:
     resp = client.post("/api/v1/auth/session")
+    assert resp.status_code == 200
     return {"X-CSRF-Token": resp.json()["csrf_token"]}
 
 
-def test_manual_handoff_and_synthetic_demo_execution(client: TestClient, db_session: Session):
+def test_cp01_b01_application_handoff_and_confirmation(client: TestClient, db_session: Session):
     headers = _auth(client)
-    # Configure non-synthetic profile so package creation gate passes
     client.put(
         "/api/v1/profile",
         headers=headers,
@@ -79,9 +57,10 @@ def test_manual_handoff_and_synthetic_demo_execution(client: TestClient, db_sess
             "is_synthetic": False,
         },
     )
+
     job = Job(
-        canonical_hash="app-job-1",
-        company_name="Better",
+        canonical_hash="app-job-internshala-1",
+        company_name="Acme Tech",
         title="Backend Intern",
         employment_type="internship",
         location_text="Mumbai",
@@ -92,6 +71,15 @@ def test_manual_handoff_and_synthetic_demo_execution(client: TestClient, db_sess
         description_text="Python FastAPI",
     )
     db_session.add(job)
+    db_session.flush()
+
+    occ = JobOccurrence(
+        job_id=job.id,
+        source_id=1,
+        external_job_id="internshala-123",
+        apply_url="https://internshala.com/internship/detail/backend-intern-123",
+    )
+    db_session.add(occ)
     db_session.commit()
 
     pkg = client.post(
@@ -105,55 +93,76 @@ def test_manual_handoff_and_synthetic_demo_execution(client: TestClient, db_sess
         json={"payload_hash": pkg["payload_hash"], "attachment_hash": pkg["attachment_hash"]},
     ).json()
 
-    # Manual handoff on LinkedIn -> handed_off
-    manual = client.post(
+    # 1. Synthetic execution rejected
+    syn = client.post(
         "/api/v1/applications/execute",
         headers=headers,
         json={
             "package_id": pkg["id"],
             "approval_nonce": app_1["nonce"],
-            "idempotency_key": "exec-key-0001",
+            "idempotency_key": "exec-key-syn-01",
+            "source_name": "synthetic_demo",
+            "manual_confirmed": False,
+        },
+    )
+    assert syn.status_code == 403
+
+    # 2. Mismatched client source rejected (does not consume approval)
+    mismatch = client.post(
+        "/api/v1/applications/execute",
+        headers=headers,
+        json={
+            "package_id": pkg["id"],
+            "approval_nonce": app_1["nonce"],
+            "idempotency_key": "exec-key-mis-01",
             "source_name": "linkedin",
             "manual_confirmed": False,
         },
     )
-    assert manual.status_code == 200
-    assert manual.json()["status"] == "handed_off"
-    assert manual.json()["source_capability"] == "MANUAL"
+    assert mismatch.status_code == 403
 
-    # Replaying consumed nonce -> 403
-    replay = client.post(
+    # 3. Frontend request without source_name resolves internshala & performs manual handoff
+    handoff = client.post(
         "/api/v1/applications/execute",
         headers=headers,
         json={
             "package_id": pkg["id"],
             "approval_nonce": app_1["nonce"],
-            "idempotency_key": "exec-key-0002",
-            "source_name": "linkedin",
+            "idempotency_key": "exec-key-hand-01",
+            "manual_confirmed": False,
         },
     )
-    assert replay.status_code == 403
+    assert handoff.status_code == 200
+    h_data = handoff.json()
+    assert h_data["status"] == "handed_off"
+    assert h_data["proof_kind"] == "manual_handoff"
+    assert h_data["source_capability"] == "MANUAL"
 
-    # Re-approve and run synthetic_demo with kill_switch=False & dry_run=False
-    app_2 = client.post(
-        f"/api/v1/packages/{pkg['id']}/approve",
-        headers=headers,
-        json={"payload_hash": pkg["payload_hash"], "attachment_hash": pkg["attachment_hash"]},
-    ).json()
-    client.post("/api/v1/controls/kill-switch", headers=headers, json={"enabled": False})
-    db_session.add(SystemSetting(key="dry_run", value_bool=False))
-    db_session.commit()
-
-    demo = client.post(
+    # 4. Explicit manual confirmation using same preserved approval -> confirmed
+    confirm = client.post(
         "/api/v1/applications/execute",
         headers=headers,
         json={
             "package_id": pkg["id"],
-            "approval_nonce": app_2["nonce"],
-            "idempotency_key": "exec-key-0003",
-            "source_name": "synthetic_demo",
+            "approval_nonce": app_1["nonce"],
+            "idempotency_key": "exec-key-conf-01",
+            "manual_confirmed": True,
         },
     )
-    assert demo.status_code == 200
-    assert demo.json()["status"] == "confirmed"
-    assert demo.json()["receipt_id"].startswith("demo-receipt-")
+    assert confirm.status_code == 200
+    c_data = confirm.json()
+    assert c_data["status"] == "confirmed"
+    assert c_data["proof_kind"] == "user_reported"
+
+    # 5. Duplicate confirmation prevented
+    dup = client.post(
+        "/api/v1/applications/execute",
+        headers=headers,
+        json={
+            "package_id": pkg["id"],
+            "approval_nonce": app_1["nonce"],
+            "idempotency_key": "exec-key-dup-01",
+            "manual_confirmed": True,
+        },
+    )
+    assert dup.status_code == 403
