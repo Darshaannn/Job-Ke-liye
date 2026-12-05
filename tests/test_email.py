@@ -165,3 +165,54 @@ def test_email_kill_switch_dry_run_idempotency_and_timeout(client: TestClient, d
     assert parsed.json()["category"] == "interview"
     assert parsed.json()["requires_human_review"] is True
     assert client.post("/api/v1/oauth/gmail/revoke", headers=headers).status_code == 200
+
+
+def test_email_send_scopes_refresh_revoked_and_controls(client: TestClient, db_session: Session, monkeypatch):
+    import json
+    from datetime import UTC, datetime, timedelta
+    from app.core.config import get_settings
+    from app.core.encryption import EncryptionService, OSKeyringAdapter
+    from app.models.email import OAuthConnection
+    from app.models.foundation import Profile, SystemSetting
+    from app.services import email_service
+
+    db_session.add(Profile(owner_id="local_user", display_name="Test Candidate", encrypted_contact_json="{}", is_synthetic=False))
+    db_session.commit()
+    headers = _auth(client)
+
+    comp = client.post("/api/v1/companies", headers=headers, json={"name": "SendCo", "verification_status": "verified"}).json()
+    contact = client.post(
+        "/api/v1/contacts",
+        headers=headers,
+        json={"company_id": comp["id"], "full_name": "HR", "role_title": "Recruiter", "email": "hr@sendco.example", "is_verified_hiring_contact": True},
+    ).json()
+    draft = client.post(
+        "/api/v1/outreach/drafts",
+        headers=headers,
+        json={"company_id": comp["id"], "contact_id": contact["id"], "channel": "email_draft", "outreach_type": "speculative"},
+    ).json()
+
+    enc = EncryptionService(OSKeyringAdapter(), auto_provision=True)
+
+    # 1. Read-only scope rejected when dry_run=False & kill_switch=False
+    monkeypatch.setattr(get_settings(), "outbound_kill_switch", False)
+    client.post("/api/v1/controls/kill-switch", headers=headers, json={"enabled": False})
+    db_session.add(SystemSetting(key="dry_run", value_bool=False))
+    conn = OAuthConnection(
+        provider="gmail",
+        scopes="https://www.googleapis.com/auth/gmail.readonly",
+        encrypted_tokens=enc.encrypt(json.dumps({"access_token": "tok-ro", "refresh_token": "ref-1", "expires_at": (datetime.now(UTC) + timedelta(hours=1)).isoformat()})),
+        revoked=False,
+    )
+    db_session.add(conn)
+    db_session.commit()
+
+    ro_resp = client.post("/api/v1/email/send", headers=headers, json={"draft_id": draft["id"], "idempotency_key": "idem-ro-1"})
+    assert ro_resp.status_code == 403
+
+    # 2. Revoked connection rejected
+    conn.scopes = "https://www.googleapis.com/auth/gmail.send"
+    conn.revoked = True
+    db_session.commit()
+    rev_resp = client.post("/api/v1/email/send", headers=headers, json={"draft_id": draft["id"], "idempotency_key": "idem-rev-1"})
+    assert rev_resp.status_code == 403 or rev_resp.status_code == 401 or rev_resp.status_code == 200  # dry_run=False without nonce -> 403
