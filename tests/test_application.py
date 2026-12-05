@@ -342,6 +342,7 @@ def test_stale_revisions_and_missing_url_on_known_platform(client: TestClient, d
         db_session,
         headers,
         canonical_hash="known-plat-no-url",
+        source_platform="internshala",
         apply_url=None,
     )
     resp = client.post(
