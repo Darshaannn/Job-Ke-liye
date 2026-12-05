@@ -315,13 +315,29 @@ def search_platform_vacancies(
                     if not title or not employer:
                         continue
 
-                    # Pre-fetch filter: skip known closed/archived/expired URLs without per-listing fetch
+                    # Pre-fetch filter: canonicalize URL (strip tracking params) and check snippet/DB closures
                     from app.models.discovery import JobOccurrence
                     from app.models.matching import Job
+                    parsed_u = urlparse(url)
+                    canonical_u = f"{parsed_u.scheme}://{parsed_u.netloc}{parsed_u.path}".rstrip("/")
+                    content_low = content.lower()
+                    if any(
+                        sig in content_low
+                        for sig in (
+                            "registration closed",
+                            "registrations closed",
+                            "opportunity has ended",
+                            "deadline has passed",
+                            "applications closed",
+                            "this job has expired",
+                            "no longer accepting",
+                        )
+                    ):
+                        continue
                     existing_job = db.scalar(
                         select(Job)
                         .join(JobOccurrence, JobOccurrence.job_id == Job.id)
-                        .where(JobOccurrence.apply_url == url)
+                        .where(JobOccurrence.apply_url.in_([url, canonical_u]))
                         .limit(1)
                     )
                     if existing_job is not None:
