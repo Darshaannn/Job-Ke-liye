@@ -1085,10 +1085,20 @@ def send_email(
     )
     access_token = None
     if conn and conn.encrypted_tokens:
+        scopes_str = getattr(conn, "scopes", "") or ""
+        if "gmail.send" not in scopes_str and not profile_service.get_controls(db).dry_run:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={"code": "GMAIL_SEND_SCOPE_REQUIRED", "message": "Reconnect Gmail with gmail.send permission."},
+            )
         try:
             access_token = email_service.get_valid_gmail_access_token(db)
-        except Exception:
-            pass
+        except Exception as exc:
+            if not profile_service.get_controls(db).dry_run:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail={"code": "GMAIL_RECONNECT_REQUIRED", "message": f"Gmail credential error: {exc}"},
+                ) from exc
 
     transport = email_service.GmailTransport(access_token=access_token)
     try:
@@ -1600,16 +1610,25 @@ def get_automation_daily_summary(
     recruiter_emails_sent = db.scalar(select(func.count(EmailAttempt.id)).where(EmailAttempt.status == "sent")) or 0
     failed_ops = db.scalar(select(func.count(Task.id)).where(Task.status == "failed")) or 0
 
-    closed_and_expired = db.scalar(
+    from app.models.matching import Job
+    open_internships = db.scalar(
         select(func.count(Job.id)).where(
-            (Job.is_closed == True) | (Job.is_archived == True) | (Job.verification_status == "expired_closed")
+            Job.employment_type == "internship",
+            Job.is_closed == False,
+            Job.is_archived == False,
+            Job.verification_status != "expired_closed",
         )
     ) or 0
-    total_internships = counts.get("internships", 0)
+    closed_and_expired = db.scalar(
+        select(func.count(Job.id)).where(
+            Job.employment_type == "internship",
+            (Job.is_closed == True) | (Job.is_archived == True) | (Job.verification_status == "expired_closed"),
+        )
+    ) or 0
 
     return {
-        "new_internships_discovered": total_internships,
-        "currently_open_internships": max(0, total_internships - closed_and_expired),
+        "new_internships_discovered": open_internships + closed_and_expired,
+        "currently_open_internships": open_internships,
         "closed_and_expired_internships": closed_and_expired,
         "relevant_internships": counts.get("eligible", 0),
         "applications_prepared": counts.get("packages_prepared", 0),

@@ -65,13 +65,19 @@ def get_search_budget(db: Session) -> dict[str, int]:
     }
 
 
-def reserve_search_credits(db: Session, count: int) -> bool:
+def reserve_search_credits(db: Session, count: int, request_id: str | None = None) -> bool:
     """Atomically reserve `count` Tavily credits using a row-level lock (FOR UPDATE).
 
+    If `request_id` is provided, the reservation is idempotent across retries/restarts.
     Returns True if reservation succeeded within MONTHLY_CREDIT_LIMIT, False otherwise.
     """
     if count <= 0:
         return True
+    if request_id:
+        res_key = f"tavily_res_{request_id}"
+        existing_res = db.scalar(select(SystemSetting).where(SystemSetting.key == res_key))
+        if existing_res is not None:
+            return True
     key = _monthly_credit_key()
     row = db.scalar(
         select(SystemSetting).where(SystemSetting.key == key).with_for_update()
@@ -88,6 +94,8 @@ def reserve_search_credits(db: Session, count: int) -> bool:
         return False
     assert row is not None
     row.value_text = str(used + count)
+    if request_id:
+        db.add(SystemSetting(key=f"tavily_res_{request_id}", value_text=str(count)))
     db.flush()
     return True
 
