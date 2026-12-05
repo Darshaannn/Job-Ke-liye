@@ -226,6 +226,7 @@ def search_platform_vacancies(
     domains: list[str],
     locations: list[str],
     max_queries: int = 2,
+    request_id: str | None = None,
 ) -> dict[str, object]:
     """Execute bounded Tavily basic search for a single platform."""
     api_key = get_settings().tavily_api_key
@@ -270,11 +271,12 @@ def search_platform_vacancies(
     errors: list[str] = []
 
     with httpx.Client(timeout=15.0) as client:
-        for q in queries:
+        for q_idx, q in enumerate(queries):
             try:
                 # Atomic & persistent credit reservation BEFORE executing request
-                _consume_credits(db, 1)
-                db.flush()
+                req_key = f"{request_id}:{platform_id}:{q_idx}" if request_id else None
+                _consume_credits(db, 1, request_id=req_key)
+                db.commit()
                 queries_executed += 1
                 credits_consumed += 1
                 resp = client.post(

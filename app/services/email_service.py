@@ -315,8 +315,9 @@ def get_valid_gmail_access_token(db: Session, force_refresh: bool = False, requi
         raise PermissionError("Gmail is not connected.")
 
     granted_scopes = _normalize_scopes(conn.scopes or "")
-    if "https://www.googleapis.com/auth/gmail.readonly" not in granted_scopes:
-        raise PermissionError("Gmail read-only scope is missing; please reconnect Gmail.")
+    full_scope = required_scope if required_scope.startswith("http") else f"https://www.googleapis.com/auth/{required_scope}"
+    if full_scope not in granted_scopes and required_scope not in granted_scopes:
+        raise PermissionError(f"Gmail scope '{required_scope}' is missing; please reconnect Gmail.")
 
     enc = EncryptionService(OSKeyringAdapter(), auto_provision=True)
     token_data = json.loads(enc.decrypt(conn.encrypted_tokens))
