@@ -324,7 +324,9 @@ def execute_platform_search_sync(task_id: int) -> dict:
         raw_payload = json.loads(task.payload_json or "{}")
         payload = raw_payload.get("request", raw_payload)
         selected_platforms: list[str] = payload.get("platform_ids", [])
-        retrieval_methods: list[str] = payload.get("retrieval_methods", ["email_alerts"])
+        retrieval_methods: list[str] = [
+            m for m in (payload.get("retrieval_methods") or ["web_search"]) if m != "email_alerts"
+        ] or ["web_search"]
         lookback_days: int = int(payload.get("lookback_days", 7) or 7)
         label_ids: list[str] | None = payload.get("label_ids")
 
@@ -465,7 +467,7 @@ def execute_platform_search_sync(task_id: int) -> dict:
                 prefs = profile_service.read_preferences(db, enc)
                 domains = [str(d) for d in (getattr(prefs, "preferred_domains", None) or [])]
                 locations = [str(loc) for loc in prefs.allowed_locations]
-                ws_res = web_search_service.search_platform_vacancies(db, pid, domains, locations, max_queries=2)
+                ws_res = web_search_service.search_platform_vacancies(db, pid, domains, locations, max_queries=2, request_id=f"task-{task.id}")
                 progress["queries_executed"] = progress.get("queries_executed", 0) + int(str(ws_res.get("queries_executed") or 0))
                 progress["credits_consumed"] = progress.get("credits_consumed", 0) + int(str(ws_res.get("credits_consumed") or 0))
                 progress["results_retrieved"] = progress.get("results_retrieved", 0) + int(str(ws_res.get("results_retrieved") or 0))
