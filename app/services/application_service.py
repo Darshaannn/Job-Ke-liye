@@ -55,15 +55,18 @@ class ApplicationExecuteResult(BaseModel):
 
 
 def _resolve_job_source(db: Session, job: Job) -> tuple[str, str | None]:
-    occ = db.scalar(
+    occs = db.scalars(
         select(JobOccurrence)
         .where(JobOccurrence.job_id == job.id)
-        .order_by(JobOccurrence.id.desc())
-    )
-    apply_url = occ.apply_url if occ else None
-    if not apply_url:
+        .order_by(JobOccurrence.id.asc())
+    ).all()
+    distinct_urls = list(dict.fromkeys((o.apply_url or "").strip() for o in occs if (o.apply_url or "").strip()))
+    if len(distinct_urls) > 1:
+        raise PermissionError("Multiple conflicting application URLs exist; explicit review required.")
+    if not distinct_urls:
         return "unsupported", None
-    parsed = urlparse(apply_url.strip())
+    apply_url = distinct_urls[0]
+    parsed = urlparse(apply_url)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         raise PermissionError("Invalid application destination URL.")
     host = parsed.hostname.lower()

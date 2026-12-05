@@ -257,3 +257,74 @@ def test_deceptive_unknown_missing_url_rejected_and_assisted_works(client: TestC
     assert data["source_capability"] == "ASSISTED"
     assert data["proof_kind"] == "assisted_handoff"
     assert data["receipt_id"] is None
+
+
+def test_conflicting_links_expired_closed_and_historical_confirm(client: TestClient, db_session: Session):
+    headers = _auth(client)
+
+    # 1. expired_closed rejected for new handoff, but historical manual_confirmed=True allowed
+    pkg_id, nonce = _setup_job_pkg(
+        client,
+        db_session,
+        headers,
+        canonical_hash="exp-closed-1",
+        verification_status="expired_closed",
+    )
+    blocked = client.post(
+        "/api/v1/applications/execute",
+        headers=headers,
+        json={"package_id": pkg_id, "approval_nonce": nonce, "idempotency_key": "idem-exp-closed-1"},
+    )
+    assert blocked.status_code == 403
+
+    hist = client.post(
+        "/api/v1/applications/execute",
+        headers=headers,
+        json={
+            "package_id": pkg_id,
+            "approval_nonce": nonce,
+            "idempotency_key": "idem-exp-closed-hist",
+            "manual_confirmed": True,
+        },
+    )
+    assert hist.status_code == 200
+    assert hist.json()["status"] == "confirmed"
+
+    # 2. Two conflicting links -> 403 (approval preserved)
+    pkg2, nonce2 = _setup_job_pkg(client, db_session, headers, canonical_hash="conflict-1")
+    job2 = db_session.query(Job).filter(Job.canonical_hash == "conflict-1").one()
+    db_session.add(
+        JobOccurrence(
+            job_id=job2.id,
+            source_id=1,
+            external_job_id="ext-conflict-2",
+            apply_url="https://internshala.com/internship/detail/different-999",
+        )
+    )
+    db_session.commit()
+    conflict = client.post(
+        "/api/v1/applications/execute",
+        headers=headers,
+        json={"package_id": pkg2, "approval_nonce": nonce2, "idempotency_key": "idem-conflict-1"},
+    )
+    assert conflict.status_code == 403
+
+    # 3. Two occurrences with the same valid link -> 200
+    pkg3, nonce3 = _setup_job_pkg(client, db_session, headers, canonical_hash="same-link-1")
+    job3 = db_session.query(Job).filter(Job.canonical_hash == "same-link-1").one()
+    db_session.add(
+        JobOccurrence(
+            job_id=job3.id,
+            source_id=1,
+            external_job_id="ext-same-2",
+            apply_url="https://internshala.com/internship/detail/1",
+        )
+    )
+    db_session.commit()
+    same_ok = client.post(
+        "/api/v1/applications/execute",
+        headers=headers,
+        json={"package_id": pkg3, "approval_nonce": nonce3, "idempotency_key": "idem-same-1"},
+    )
+    assert same_ok.status_code == 200
+    assert same_ok.json()["status"] == "handed_off"
