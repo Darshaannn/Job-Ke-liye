@@ -318,8 +318,15 @@ def search_platform_vacancies(
                     # Pre-fetch filter: canonicalize URL (strip tracking params) and check snippet/DB closures
                     from app.models.discovery import JobOccurrence
                     from app.models.matching import Job
+                    from urllib.parse import parse_qsl, urlencode
                     parsed_u = urlparse(url)
-                    canonical_u = f"{parsed_u.scheme}://{parsed_u.netloc}{parsed_u.path}".rstrip("/")
+                    kept_qs = [
+                        (k, v)
+                        for k, v in parse_qsl(parsed_u.query, keep_blank_values=False)
+                        if not k.lower().startswith("utm_") and k.lower() not in {"fbclid", "gclid", "ref", "source"}
+                    ]
+                    qs_str = f"?{urlencode(sorted(kept_qs))}" if kept_qs else ""
+                    canonical_u = f"{parsed_u.scheme}://{parsed_u.netloc}{parsed_u.path.rstrip('/')}{qs_str}"
                     content_low = content.lower()
                     if any(
                         sig in content_low
