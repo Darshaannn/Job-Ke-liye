@@ -82,3 +82,11 @@
 | **WorkIndia** | Tavily `basic` search (`workindia.in/jobs/`) | Public listing HTML | `MANUAL` (no public apply API) | Candidate browser session | Manual handoff + user confirmation |
 
 **CP02 Priority:** Build **Internshala** and **Unstop** adapters first (cleanest public listing URLs and deadline/stipend markers), followed by **WorkIndia**.
+
+### B04 Official Documentation Citations (2026-12-05)
+- **Internshala:** Public internship listings (`internshala.com/internships`); no public candidate-application API documented (`unknown`).
+- **Naukri:** Info Edge Terms of Service (`naukri.com/termsconditions`); automated scraping/submission restricted without partner agreement (`unknown`).
+- **Indeed India:** Indeed Partner API (`developer.indeed.com`); Indeed Apply requires partner approval, unavailable for unapproved local clients.
+- **Unstop:** Public internship listings (`unstop.com/internships`); no public candidate-application API documented (`unknown`).
+- **Wellfound:** Wellfound Terms (`wellfound.com/terms`); no public candidate-application API documented (`unknown`).
+- **WorkIndia:** Public job listings (`workindia.in`); no public candidate-application API documented (`unknown`).
