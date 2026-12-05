@@ -74,12 +74,12 @@
 
 | Platform | Discovery | Vacancy Details Access | Application Method | Required Access | Fallback |
 | --- | --- | --- | --- | --- | --- |
-| **Internshala** | Tavily `basic` search (`internshala.com/internship/detail/`) | Public listing HTML (`verify_posting_url_strict`) | `MANUAL` (no public apply API) | Candidate browser session | Manual handoff + user confirmation |
-| **Naukri** | Tavily `basic` search (`naukri.com/job-listings-`) | Public/JS-rendered listing (often anti-bot/403) | `MANUAL` (no public apply API) | Candidate browser session | Manual handoff + user confirmation |
+| **Internshala** | Tavily `basic` search (`internshala.com/internship/detail/`) | Public listing HTML (`verify_posting_url_strict`) | `MANUAL` (automated apply API `unknown`) | Candidate browser session | Manual handoff + user confirmation |
+| **Naukri** | Tavily `basic` search (`naukri.com/job-listings-`) | Public/JS-rendered listing (often anti-bot/403) | `MANUAL` (automated apply API `unknown`) | Candidate browser session | Manual handoff + user confirmation |
 | **Indeed India** | Tavily `basic` search (`in.indeed.com/viewjob`) | Often Cloudflare-gated (`needs_verification`) | `MANUAL` (Indeed Apply requires partner API) | Partner API (unavailable) | Manual handoff + user confirmation |
-| **Unstop** | Tavily `basic` search (`unstop.com/internships/`) | Public listing HTML + deadline markers | `MANUAL` (no public apply API) | Candidate browser session | Manual handoff + user confirmation |
-| **Wellfound** | Tavily `basic` search (`wellfound.com/jobs/`) | Often login/anti-bot gated | `MANUAL` (no public apply API) | Candidate browser session | Manual handoff + user confirmation |
-| **WorkIndia** | Tavily `basic` search (`workindia.in/jobs/`) | Public listing HTML | `MANUAL` (no public apply API) | Candidate browser session | Manual handoff + user confirmation |
+| **Unstop** | Tavily `basic` search (`unstop.com/internships/`) | Public listing HTML + deadline markers | `MANUAL` (automated apply API `unknown`) | Candidate browser session | Manual handoff + user confirmation |
+| **Wellfound** | Tavily `basic` search (`wellfound.com/jobs/`) | Often login/anti-bot gated | `MANUAL` (automated apply API `unknown`) | Candidate browser session | Manual handoff + user confirmation |
+| **WorkIndia** | Tavily `basic` search (`workindia.in/jobs/`) | Public listing HTML | `MANUAL` (automated apply API `unknown`) | Candidate browser session | Manual handoff + user confirmation |
 
 **CP02 Priority:** Build **Internshala** and **Unstop** adapters first (cleanest public listing URLs and deadline/stipend markers), followed by **WorkIndia**.
 
