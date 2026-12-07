@@ -384,6 +384,8 @@ def test_cp02_clock_controlled_verification_window(db_session: Session, monkeypa
     monkeypatch.setattr("httpx.Client", _MockClient)
     monkeypatch.setattr(web_search_service, "verify_posting_url_strict", _mock_verify)
     monkeypatch.setattr(web_search_service, "datetime", _FakeDT)
+    from app.services import discovery_service
+    monkeypatch.setattr(discovery_service, "datetime", _FakeDT)
     monkeypatch.setattr(web_search_service.get_settings(), "tavily_api_key", "test-key")
 
     # T+0h: A and B fetched
@@ -471,6 +473,8 @@ def test_cp02_scheduler_discovery_to_matches(db_session: Session, monkeypatch):
     monkeypatch.setattr("httpx.Client", _MockClient)
     monkeypatch.setattr(web_search_service, "verify_posting_url_strict", _mock_verify)
     monkeypatch.setattr(web_search_service, "datetime", _FakeDT)
+    from app.services import discovery_service
+    monkeypatch.setattr(discovery_service, "datetime", _FakeDT)
     monkeypatch.setattr(web_search_service.get_settings(), "tavily_api_key", "test-key")
 
     # T+0h
@@ -537,6 +541,8 @@ def test_cp02_real_scheduler_to_matches_api(db_session: Session, monkeypatch):
     TestSession = sessionmaker(autocommit=False, autoflush=False, bind=db_session.get_bind())
     monkeypatch.setattr(scheduler, "get_session_factory", lambda: TestSession)
     monkeypatch.setattr(web_search_service, "datetime", _FakeDT)
+    from app.services import discovery_service
+    monkeypatch.setattr(discovery_service, "datetime", _FakeDT)
     monkeypatch.setattr(web_search_service.get_settings(), "tavily_api_key", "test-key")
 
     db_session.add(SystemSetting(key="discovery_enabled", value_bool=True))
@@ -590,3 +596,29 @@ def test_cp02_real_scheduler_to_matches_api(db_session: Session, monkeypatch):
     assert m0.status_code == 200
     titles0 = [it["job_title"] for it in m0.json()["items"]]
     assert titles0 == ["Intern B", "Intern A"]
+
+    # T+12h
+    state["phase"] = 1
+    state["fetches"].clear()
+    clock["now"] = t0 + timedelta(hours=12)
+    t2 = Task(task_type="platform_search", status="pending", payload_json=json.dumps({"platform_ids": ["internshala"], "retrieval_methods": ["web_search"], "lookback_days": 7}))
+    db_session.add(t2); db_session.commit()
+    res1 = scheduler.execute_platform_search_sync(t2.id)
+    assert res1["status"] in {"completed", "ok", "partial"}
+    m1 = client.get("/api/v1/matches?sort_by=posted_at&sort_dir=desc", headers=headers)
+    assert m1.status_code == 200
+    assert [it["job_title"] for it in m1.json()["items"]] == ["Intern C", "Intern B", "Intern A"]
+    assert len(state["fetches"]) == 1
+
+    # T+25h
+    state["phase"] = 2
+    state["fetches"].clear()
+    clock["now"] = t0 + timedelta(hours=25)
+    t3 = Task(task_type="platform_search", status="pending", payload_json=json.dumps({"platform_ids": ["internshala"], "retrieval_methods": ["web_search"], "lookback_days": 7}))
+    db_session.add(t3); db_session.commit()
+    res2 = scheduler.execute_platform_search_sync(t3.id)
+    assert res2["status"] in {"completed", "ok", "partial"}
+    m2 = client.get("/api/v1/matches?sort_by=posted_at&sort_dir=desc", headers=headers)
+    assert m2.status_code == 200
+    assert [it["job_title"] for it in m2.json()["items"]] == ["Intern C", "Intern A"]
+    assert len(state["fetches"]) == 2
