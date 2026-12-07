@@ -296,12 +296,12 @@ def test_cp02_two_cycle_freshness_ordering_and_cost_control(db_session: Session,
         status_code = 200
         def json(self):
             base = [
-                {"url": url_a + ("&utm_source=feed" if cycle["n"] == 2 else ""), "title": "SDE Intern A - Alpha", "content": "Stipend 10000"},
-                {"url": url_b + ("&utm_source=feed" if cycle["n"] == 2 else ""), "title": "SDE Intern B - Beta", "content": "Stipend 15000"},
+                {"url": url_a + ("&utm_source=feed" if cycle["n"] == 2 else ""), "title": "SDE Intern A - Alpha", "content": "Stipend 10000", "published_date": posted_dates[url_a]},
+                {"url": url_b + ("&utm_source=feed" if cycle["n"] == 2 else ""), "title": "SDE Intern B - Beta", "content": "Stipend 15000", "published_date": posted_dates[url_b]},
                 {"url": url_closed + ("?utm_source=feed" if cycle["n"] == 2 else ""), "title": "Closed Intern - ClosedCo", "content": "Stipend 10000"},
             ]
             if cycle["n"] == 2:
-                base.append({"url": url_c, "title": "SDE Intern C - Gamma", "content": "Stipend 20000"})
+                base.append({"url": url_c, "title": "SDE Intern C - Gamma", "content": "Stipend 20000", "published_date": posted_dates[url_c]})
             return {"results": base}
 
     class _MockClient:
@@ -326,12 +326,12 @@ def test_cp02_two_cycle_freshness_ordering_and_cost_control(db_session: Session,
     r1 = web_search_service.search_platform_vacancies(
         db_session, "internshala", ["Python"], ["Mumbai"], max_queries=1, request_id="cp02-day1", days=7
     )
-    assert len(r1["vacancies"]) == 2
+    assert [v["vacancy"].title for v in r1["vacancies"]] == ["SDE Intern B", "SDE Intern A"]
     assert all(url_closed not in f for f in cycle["fetches"])
 
     cycle["n"] = 2
     r2 = web_search_service.search_platform_vacancies(
         db_session, "internshala", ["Python"], ["Mumbai"], max_queries=1, request_id="cp02-day2", days=7
     )
-    assert len(r2["vacancies"]) == 3
+    assert [v["vacancy"].title for v in r2["vacancies"]] == ["SDE Intern C", "SDE Intern B", "SDE Intern A"]
     assert cycle["search_calls"] == 2

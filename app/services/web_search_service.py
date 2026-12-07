@@ -384,10 +384,11 @@ def search_platform_vacancies(
                         application_url=url,
                         evidence=[f"Tavily web_search ({ver_status})"],
                     )
-                    vacancies.append({"vacancy": pv, "verification_status": ver_status})
+                    vacancies.append({"vacancy": pv, "verification_status": ver_status, "posted_at": str(r.get("published_date") or "")})
             except Exception as exc:
                 errors.append(f"Tavily request error: {exc}")
 
+    vacancies.sort(key=lambda v: str(v.get("posted_at") or ""), reverse=True)
     return {
         "status": "completed" if not errors else "partial",
         "error": "; ".join(errors) if errors else None,
