@@ -421,3 +421,58 @@ def test_cp02_clock_controlled_verification_window(db_session: Session, monkeypa
     jb = db_session.query(Job).filter(Job.canonical_hash == "clk-1").one()
     assert jb.is_closed is True
     assert jb.verification_status == "expired_closed"
+
+
+def test_cp02_scheduler_discovery_to_matches(db_session: Session, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+    from app.models.discovery import Task
+    from app.models.matching import Job
+    from app.services import scheduler, web_search_service
+
+    t0 = datetime(2026, 12, 7, 10, 0, 0, tzinfo=UTC)
+    clock = {"now": t0}
+
+    class _FakeDT(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock["now"]
+
+    url_a = "https://internshala.com/internship/detail/sde-intern?job_id=301"
+    url_b = "https://internshala.com/internship/detail/sde-intern?job_id=302"
+    url_c = "https://workindia.in/jobs/sde-intern-303"
+    state = {"phase": 0, "fetches": [], "search_calls": 0}
+
+    class _MockResp:
+        status_code = 200
+        def json(self):
+            res = [
+                {"url": url_a + ("&utm_source=feed" if state["phase"] >= 1 else ""), "title": "Intern A - Alpha", "content": "Stipend 10000", "published_date": (t0 - timedelta(days=2)).isoformat()},
+                {"url": url_b + ("?utm_source=feed" if state["phase"] >= 1 else ""), "title": "Intern B - Beta", "content": "Stipend 15000", "published_date": (t0 - timedelta(days=1)).isoformat()},
+            ]
+            if state["phase"] >= 1:
+                res.append({"url": url_c, "title": "Intern C - Gamma", "content": "Stipend 20000", "published_date": (t0 + timedelta(hours=12)).isoformat()})
+            return {"results": res}
+
+    class _MockClient:
+        def __init__(self, *a, **kw): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+        def post(self, *a, **kw):
+            state["search_calls"] += 1
+            return _MockResp()
+
+    def _mock_verify(u: str) -> str:
+        state["fetches"].append(u)
+        if state["phase"] == 2 and "302" in u:
+            return "expired_closed"
+        return "verified_open"
+
+    monkeypatch.setattr("httpx.Client", _MockClient)
+    monkeypatch.setattr(web_search_service, "verify_posting_url_strict", _mock_verify)
+    monkeypatch.setattr(web_search_service, "datetime", _FakeDT)
+    monkeypatch.setattr(web_search_service.get_settings(), "tavily_api_key", "test-key")
+
+    # T+0h
+    r0 = web_search_service.search_platform_vacancies(db_session, "internshala", ["Python"], ["Mumbai"], max_queries=1, request_id="sched-0")
+    assert [v["vacancy"].title for v in r0["vacancies"]] == ["Intern B", "Intern A"]
+    assert len(state["fetches"]) == 2
