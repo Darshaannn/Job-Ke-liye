@@ -255,3 +255,83 @@ def test_cp02_freshness_days_and_skip_known_closed_before_fetch(db_session: Sess
     assert closed_url not in fetched_urls
     assert open_url in fetched_urls
     assert len(res["vacancies"]) == 1
+
+
+def test_cp02_two_cycle_freshness_ordering_and_cost_control(db_session: Session, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+    from app.models.discovery import JobOccurrence
+    from app.models.matching import Job
+    from app.services import web_search_service
+
+    now = datetime.now(UTC)
+    url_a = "https://internshala.com/internship/detail/sde-intern?job_id=101"
+    url_b = "https://internshala.com/internship/detail/sde-intern?job_id=102"
+    url_c = "https://internshala.com/internship/detail/sde-intern?job_id=103"
+    url_closed = "https://internshala.com/internship/detail/closed-intern"
+
+    # Seed known closed listing with tracking param
+    closed_job = Job(
+        canonical_hash="cp02-2c-closed",
+        company_name="ClosedCo",
+        title="Closed Intern",
+        employment_type="internship",
+        location_text="Mumbai",
+        remote_scope="mumbai_hybrid",
+        description_text="Python",
+        is_closed=True,
+    )
+    db_session.add(closed_job)
+    db_session.flush()
+    db_session.add(JobOccurrence(job_id=closed_job.id, source_id=1, external_job_id="c-1", apply_url=url_closed))
+    db_session.commit()
+
+    posted_dates = {
+        url_a: (now - timedelta(days=2)).isoformat(),
+        url_b: (now - timedelta(days=1)).isoformat(),
+        url_c: now.isoformat(),
+    }
+    cycle = {"n": 1, "search_calls": 0, "fetches": []}
+
+    class _MockResp:
+        status_code = 200
+        def json(self):
+            base = [
+                {"url": url_a + ("&utm_source=feed" if cycle["n"] == 2 else ""), "title": "SDE Intern A - Alpha", "content": "Stipend 10000"},
+                {"url": url_b + ("&utm_source=feed" if cycle["n"] == 2 else ""), "title": "SDE Intern B - Beta", "content": "Stipend 15000"},
+                {"url": url_closed + ("?utm_source=feed" if cycle["n"] == 2 else ""), "title": "Closed Intern - ClosedCo", "content": "Stipend 10000"},
+            ]
+            if cycle["n"] == 2:
+                base.append({"url": url_c, "title": "SDE Intern C - Gamma", "content": "Stipend 20000"})
+            return {"results": base}
+
+    class _MockClient:
+        def __init__(self, *args, **kwargs):
+            pass
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            pass
+        def post(self, *args, **kwargs):
+            cycle["search_calls"] += 1
+            return _MockResp()
+
+    def _mock_verify(u: str) -> str:
+        cycle["fetches"].append(u)
+        return "verified_open"
+
+    monkeypatch.setattr("httpx.Client", _MockClient)
+    monkeypatch.setattr(web_search_service, "verify_posting_url_strict", _mock_verify)
+    monkeypatch.setattr(web_search_service.get_settings(), "tavily_api_key", "test-key")
+
+    r1 = web_search_service.search_platform_vacancies(
+        db_session, "internshala", ["Python"], ["Mumbai"], max_queries=1, request_id="cp02-day1", days=7
+    )
+    assert len(r1["vacancies"]) == 2
+    assert all(url_closed not in f for f in cycle["fetches"])
+
+    cycle["n"] = 2
+    r2 = web_search_service.search_platform_vacancies(
+        db_session, "internshala", ["Python"], ["Mumbai"], max_queries=1, request_id="cp02-day2", days=7
+    )
+    assert len(r2["vacancies"]) == 3
+    assert cycle["search_calls"] == 2
