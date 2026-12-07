@@ -476,3 +476,31 @@ def test_cp02_scheduler_discovery_to_matches(db_session: Session, monkeypatch):
     r0 = web_search_service.search_platform_vacancies(db_session, "internshala", ["Python"], ["Mumbai"], max_queries=1, request_id="sched-0")
     assert [v["vacancy"].title for v in r0["vacancies"]] == ["Intern B", "Intern A"]
     assert len(state["fetches"]) == 2
+    for v in r0["vacancies"]:
+        j = Job(canonical_hash=v["vacancy"].external_posting_id, company_name=v["vacancy"].employer_name, title=v["vacancy"].title, employment_type="internship", location_text="Mumbai", remote_scope="mumbai_hybrid", description_text="Py", verification_status="verified_open", last_verified_at=t0, posted_at=datetime.fromisoformat(v["posted_at"]))
+        db_session.add(j); db_session.flush()
+        from app.models.discovery import JobOccurrence
+        db_session.add(JobOccurrence(job_id=j.id, source_id=1, external_job_id=v["vacancy"].external_posting_id, apply_url=v["vacancy"].application_url))
+    db_session.commit()
+
+    # T+12h
+    state["phase"] = 1
+    state["fetches"].clear()
+    clock["now"] = t0 + timedelta(hours=12)
+    r1 = web_search_service.search_platform_vacancies(db_session, "internshala", ["Python"], ["Mumbai"], max_queries=1, request_id="sched-12")
+    assert [v["vacancy"].title for v in r1["vacancies"]] == ["Intern C", "Intern B", "Intern A"]
+    assert len(state["fetches"]) == 1
+    vc = r1["vacancies"][0]
+    jc = Job(canonical_hash=vc["vacancy"].external_posting_id, company_name=vc["vacancy"].employer_name, title=vc["vacancy"].title, employment_type="internship", location_text="Mumbai", remote_scope="mumbai_hybrid", description_text="Py", verification_status="verified_open", last_verified_at=clock["now"], posted_at=datetime.fromisoformat(vc["posted_at"]))
+    db_session.add(jc); db_session.flush()
+    db_session.add(JobOccurrence(job_id=jc.id, source_id=1, external_job_id=vc["vacancy"].external_posting_id, apply_url=vc["vacancy"].application_url))
+    db_session.commit()
+
+    # T+25h
+    state["phase"] = 2
+    state["fetches"].clear()
+    clock["now"] = t0 + timedelta(hours=25)
+    r2 = web_search_service.search_platform_vacancies(db_session, "internshala", ["Python"], ["Mumbai"], max_queries=1, request_id="sched-25")
+    assert [v["vacancy"].title for v in r2["vacancies"]] == ["Intern C", "Intern A"]
+    assert len(state["fetches"]) == 2
+    assert state["search_calls"] == 3
