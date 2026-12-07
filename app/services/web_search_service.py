@@ -358,8 +358,12 @@ def search_platform_vacancies(
                             or (dl is not None and dl < datetime.now(UTC))
                         ):
                             continue
-
-                    ver_status = verify_posting_url_strict(url)
+                        if existing_job.verification_status == "verified_open":
+                            ver_status = "verified_open"
+                        else:
+                            ver_status = verify_posting_url_strict(url)
+                    else:
+                        ver_status = verify_posting_url_strict(url)
                     if ver_status == "expired_closed":
                         continue
 
