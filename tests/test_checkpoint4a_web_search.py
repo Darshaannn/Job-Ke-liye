@@ -335,3 +335,89 @@ def test_cp02_two_cycle_freshness_ordering_and_cost_control(db_session: Session,
     )
     assert [v["vacancy"].title for v in r2["vacancies"]] == ["SDE Intern C", "SDE Intern B", "SDE Intern A"]
     assert cycle["search_calls"] == 2
+
+
+def test_cp02_clock_controlled_verification_window(db_session: Session, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+    from app.models.discovery import JobOccurrence
+    from app.models.matching import Job
+    from app.services import web_search_service
+
+    t0 = datetime(2026, 12, 7, 10, 0, 0, tzinfo=UTC)
+    clock = {"now": t0}
+
+    class _FakeDT(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock["now"]
+
+    url_a = "https://internshala.com/internship/detail/sde-intern?job_id=201"
+    url_b = "https://internshala.com/internship/detail/sde-intern?job_id=202"
+    url_c = "https://internshala.com/internship/detail/sde-intern?job_id=203"
+
+    # Seed A, B, C as open/unseen
+    state = {"phase": 0, "fetches": []}
+
+    class _MockResp:
+        status_code = 200
+        def json(self):
+            res = [
+                {"url": url_a + ("&utm_source=feed" if state["phase"] >= 1 else ""), "title": "Intern A - Alpha", "content": "Stipend 10000", "published_date": (t0 - timedelta(days=2)).isoformat()},
+                {"url": url_b + ("&utm_source=feed" if state["phase"] >= 1 else ""), "title": "Intern B - Beta", "content": "Stipend 15000", "published_date": (t0 - timedelta(days=1)).isoformat()},
+            ]
+            if state["phase"] >= 1:
+                res.append({"url": url_c, "title": "Intern C - Gamma", "content": "Stipend 20000", "published_date": (t0 + timedelta(hours=12)).isoformat()})
+            return {"results": res}
+
+    class _MockClient:
+        def __init__(self, *a, **kw): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+        def post(self, *a, **kw): return _MockResp()
+
+    def _mock_verify(u: str) -> str:
+        state["fetches"].append(u)
+        if state["phase"] == 2 and "job_id=202" in u:
+            return "expired_closed"
+        return "verified_open"
+
+    monkeypatch.setattr("httpx.Client", _MockClient)
+    monkeypatch.setattr(web_search_service, "verify_posting_url_strict", _mock_verify)
+    monkeypatch.setattr(web_search_service, "datetime", _FakeDT)
+    monkeypatch.setattr(web_search_service.get_settings(), "tavily_api_key", "test-key")
+
+    # T+0h: A and B fetched
+    r0 = web_search_service.search_platform_vacancies(db_session, "internshala", ["Python"], ["Mumbai"], max_queries=1, request_id="clk-0")
+    assert [v["vacancy"].title for v in r0["vacancies"]] == ["Intern B", "Intern A"]
+    assert len(state["fetches"]) == 2
+
+    # Persist A and B with last_verified_at = t0
+    for idx, (u, title) in enumerate([(url_a, "Intern A"), (url_b, "Intern B")]):
+        j = Job(canonical_hash=f"clk-{idx}", company_name="Co", title=title, employment_type="internship", location_text="Mumbai", remote_scope="mumbai_hybrid", description_text="Py", verification_status="verified_open", last_verified_at=t0)
+        db_session.add(j); db_session.flush()
+        db_session.add(JobOccurrence(job_id=j.id, source_id=1, external_job_id=f"clk-e-{idx}", apply_url=u))
+    db_session.commit()
+
+    # T+12h: only C fetched
+    state["phase"] = 1
+    state["fetches"].clear()
+    clock["now"] = t0 + timedelta(hours=12)
+    r1 = web_search_service.search_platform_vacancies(db_session, "internshala", ["Python"], ["Mumbai"], max_queries=1, request_id="clk-12")
+    assert [v["vacancy"].title for v in r1["vacancies"]] == ["Intern C", "Intern B", "Intern A"]
+    assert state["fetches"] == [url_c]
+
+    jc = Job(canonical_hash="clk-2", company_name="Co", title="Intern C", employment_type="internship", location_text="Mumbai", remote_scope="mumbai_hybrid", description_text="Py", verification_status="verified_open", last_verified_at=clock["now"])
+    db_session.add(jc); db_session.flush()
+    db_session.add(JobOccurrence(job_id=jc.id, source_id=1, external_job_id="clk-e-2", apply_url=url_c))
+    db_session.commit()
+
+    # T+25h: A and B rechecked (B closed), C reused
+    state["phase"] = 2
+    state["fetches"].clear()
+    clock["now"] = t0 + timedelta(hours=25)
+    r2 = web_search_service.search_platform_vacancies(db_session, "internshala", ["Python"], ["Mumbai"], max_queries=1, request_id="clk-25")
+    assert [v["vacancy"].title for v in r2["vacancies"]] == ["Intern C", "Intern A"]
+    assert len(state["fetches"]) == 2
+    jb = db_session.query(Job).filter(Job.canonical_hash == "clk-1").one()
+    assert jb.is_closed is True
+    assert jb.verification_status == "expired_closed"

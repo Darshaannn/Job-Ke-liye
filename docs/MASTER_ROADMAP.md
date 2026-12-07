@@ -93,7 +93,7 @@
 
 ---
 
-## Checkpoint 02 (CP02) — Discovery Freshness and Cost Control
+## Checkpoint 02 (CP02) — Discovery Freshness and Cost Control — **ACCEPTED**
 
 - **Configurable Freshness:** `search_platform_vacancies` accepts `days` (default `7`, bounded `1..30`) and `scheduler.py` passes `lookback_days`.
 - **Pre-Fetch Closed-Listing Filter:** Known closed, archived, `expired_closed`, or past-deadline `JobOccurrence.apply_url` records are skipped before `verify_posting_url_strict` (avoiding per-listing HTTP fetches).
