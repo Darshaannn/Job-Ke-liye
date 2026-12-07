@@ -396,6 +396,7 @@ def search_platform_vacancies(
                         compensation_period=period,
                         original_posting_url=url,
                         application_url=url,
+                        publication_date=str(r.get("published_date") or "") or None,
                         evidence=[f"Tavily web_search ({ver_status})"],
                     )
                     vacancies.append({"vacancy": pv, "verification_status": ver_status, "posted_at": str(r.get("published_date") or "")})
