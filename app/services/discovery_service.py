@@ -238,7 +238,8 @@ def ingest_normalized_job(
     job.is_archived = False
     if not job.first_discovered_at:
         job.first_discovered_at = now
-    job.last_verified_at = now
+    if job.last_verified_at is None:
+        job.last_verified_at = now
     db.flush()
     return job, is_new
 
