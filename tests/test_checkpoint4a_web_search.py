@@ -362,8 +362,8 @@ def test_cp02_clock_controlled_verification_window(db_session: Session, monkeypa
         status_code = 200
         def json(self):
             res = [
-                {"url": url_a + ("&utm_source=feed" if state["phase"] >= 1 else ""), "title": "Intern A - Alpha", "content": "Stipend 10000", "published_date": (t0 - timedelta(days=2)).isoformat()},
-                {"url": url_b + ("&utm_source=feed" if state["phase"] >= 1 else ""), "title": "Intern B - Beta", "content": "Stipend 15000", "published_date": (t0 - timedelta(days=1)).isoformat()},
+                {"url": url_a + ("?utm_source=feed" if state["phase"] >= 1 else ""), "title": "Intern A - Alpha", "content": "Stipend 10000", "published_date": (t0 - timedelta(days=2)).isoformat()},
+                {"url": url_b + ("?utm_source=feed" if state["phase"] >= 1 else ""), "title": "Intern B - Beta", "content": "Stipend 15000", "published_date": (t0 - timedelta(days=1)).isoformat()},
             ]
             if state["phase"] >= 1:
                 res.append({"url": url_c, "title": "Intern C - Gamma", "content": "Stipend 20000", "published_date": (t0 + timedelta(hours=12)).isoformat()})
@@ -427,7 +427,8 @@ def test_cp02_scheduler_discovery_to_matches(db_session: Session, monkeypatch):
     from datetime import UTC, datetime, timedelta
     from app.models.discovery import Task
     from app.models.matching import Job
-    from app.services import scheduler, web_search_service
+    from app.services import platform_service, scheduler, web_search_service
+    platform_service.ensure_platforms_seeded(db_session)
 
     t0 = datetime(2026, 12, 7, 10, 0, 0, tzinfo=UTC)
     clock = {"now": t0}
@@ -446,8 +447,8 @@ def test_cp02_scheduler_discovery_to_matches(db_session: Session, monkeypatch):
         status_code = 200
         def json(self):
             res = [
-                {"url": url_a + ("&utm_source=feed" if state["phase"] >= 1 else ""), "title": "Intern A - Alpha", "content": "Stipend 10000", "published_date": (t0 - timedelta(days=2)).isoformat()},
-                {"url": url_b + ("&utm_source=feed" if state["phase"] >= 1 else ""), "title": "Intern B - Beta", "content": "Stipend 15000", "published_date": (t0 - timedelta(days=1)).isoformat()},
+                {"url": url_a + ("?utm_source=feed" if state["phase"] >= 1 else ""), "title": "Intern A - Alpha", "content": "Stipend 10000", "published_date": (t0 - timedelta(days=2)).isoformat()},
+                {"url": url_b + ("?utm_source=feed" if state["phase"] >= 1 else ""), "title": "Intern B - Beta", "content": "Stipend 15000", "published_date": (t0 - timedelta(days=1)).isoformat()},
             ]
             if state["phase"] >= 1:
                 res.append({"url": url_c, "title": "Intern C - Gamma", "content": "Stipend 20000", "published_date": (t0 + timedelta(hours=12)).isoformat()})
@@ -504,3 +505,88 @@ def test_cp02_scheduler_discovery_to_matches(db_session: Session, monkeypatch):
     assert [v["vacancy"].title for v in r2["vacancies"]] == ["Intern C", "Intern A"]
     assert len(state["fetches"]) == 2
     assert state["search_calls"] == 3
+
+
+def test_cp02_real_scheduler_to_matches_api(db_session: Session, monkeypatch):
+    import json
+    from datetime import UTC, datetime, timedelta
+    from fastapi.testclient import TestClient
+    from sqlalchemy.orm import sessionmaker
+    from app.db.session import get_db
+    from app.main import app
+    from app.models.discovery import Task
+    from app.models.foundation import Profile, SystemSetting
+    from app.services import platform_service, scheduler, web_search_service
+    platform_service.ensure_platforms_seeded(db_session)
+
+    def _override_db():
+        yield db_session
+
+    app.dependency_overrides[get_db] = _override_db
+    client = TestClient(app)
+
+    t0 = datetime(2026, 12, 7, 10, 0, 0, tzinfo=UTC)
+    clock = {"now": t0}
+
+    class _FakeDT(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock["now"]
+
+    # Point scheduler.get_session_factory at the same isolated engine as db_session
+    TestSession = sessionmaker(autocommit=False, autoflush=False, bind=db_session.get_bind())
+    monkeypatch.setattr(scheduler, "get_session_factory", lambda: TestSession)
+    monkeypatch.setattr(web_search_service, "datetime", _FakeDT)
+    monkeypatch.setattr(web_search_service.get_settings(), "tavily_api_key", "test-key")
+
+    db_session.add(SystemSetting(key="discovery_enabled", value_bool=True))
+    db_session.commit()
+    headers = {"X-CSRF-Token": client.post("/api/v1/auth/session").json()["csrf_token"]}
+    client.put(
+        "/api/v1/profile",
+        headers=headers,
+        json={"display_name": "Test Candidate", "contact": {"email": "t@example.com", "phone": "9876543210", "city": "Mumbai"}, "is_synthetic": False},
+    )
+
+    url_a = "https://internshala.com/internship/detail/sde-intern-401"
+    url_b = "https://internshala.com/internship/detail/sde-intern-402"
+    url_c = "https://internshala.com/internship/detail/sde-intern-403"
+    state = {"phase": 0, "fetches": [], "search_calls": 0}
+
+    class _MockResp:
+        status_code = 200
+        def json(self):
+            res = [
+                {"url": url_a + ("?utm_source=feed" if state["phase"] >= 1 else ""), "title": "Intern A - Alpha", "content": "Stipend 10000", "published_date": (t0 - timedelta(days=2)).isoformat()},
+                {"url": url_b + ("?utm_source=feed" if state["phase"] >= 1 else ""), "title": "Intern B - Beta", "content": "Stipend 15000", "published_date": (t0 - timedelta(days=1)).isoformat()},
+            ]
+            if state["phase"] >= 1:
+                res.append({"url": url_c, "title": "Intern C - Gamma", "content": "Stipend 20000", "published_date": (t0 + timedelta(hours=12)).isoformat()})
+            return {"results": res}
+
+    class _MockClient:
+        def __init__(self, *a, **kw): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+        def post(self, *a, **kw):
+            state["search_calls"] += 1
+            return _MockResp()
+
+    def _mock_verify(u: str) -> str:
+        state["fetches"].append(u)
+        if state["phase"] == 2 and "402" in u:
+            return "expired_closed"
+        return "verified_open"
+
+    monkeypatch.setattr("httpx.Client", _MockClient)
+    monkeypatch.setattr(web_search_service, "verify_posting_url_strict", _mock_verify)
+
+    # T+0h
+    t1 = Task(task_type="platform_search", status="pending", payload_json=json.dumps({"platform_ids": ["internshala"], "retrieval_methods": ["web_search"], "lookback_days": 7}))
+    db_session.add(t1); db_session.commit()
+    res0 = scheduler.execute_platform_search_sync(t1.id)
+    assert res0["status"] in {"completed", "ok", "partial"}, f"res0={res0}"
+    m0 = client.get("/api/v1/matches?sort_by=posted_at&sort_dir=desc", headers=headers)
+    assert m0.status_code == 200
+    titles0 = [it["job_title"] for it in m0.json()["items"]]
+    assert titles0 == ["Intern B", "Intern A"]
