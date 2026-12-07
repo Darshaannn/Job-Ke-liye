@@ -439,7 +439,7 @@ def test_cp02_scheduler_discovery_to_matches(db_session: Session, monkeypatch):
 
     url_a = "https://internshala.com/internship/detail/sde-intern?job_id=301"
     url_b = "https://internshala.com/internship/detail/sde-intern?job_id=302"
-    url_c = "https://workindia.in/jobs/sde-intern-303"
+    url_c = "https://internshala.com/internship/detail/sde-intern?job_id=303"
     state = {"phase": 0, "fetches": [], "search_calls": 0}
 
     class _MockResp:
@@ -447,7 +447,7 @@ def test_cp02_scheduler_discovery_to_matches(db_session: Session, monkeypatch):
         def json(self):
             res = [
                 {"url": url_a + ("&utm_source=feed" if state["phase"] >= 1 else ""), "title": "Intern A - Alpha", "content": "Stipend 10000", "published_date": (t0 - timedelta(days=2)).isoformat()},
-                {"url": url_b + ("?utm_source=feed" if state["phase"] >= 1 else ""), "title": "Intern B - Beta", "content": "Stipend 15000", "published_date": (t0 - timedelta(days=1)).isoformat()},
+                {"url": url_b + ("&utm_source=feed" if state["phase"] >= 1 else ""), "title": "Intern B - Beta", "content": "Stipend 15000", "published_date": (t0 - timedelta(days=1)).isoformat()},
             ]
             if state["phase"] >= 1:
                 res.append({"url": url_c, "title": "Intern C - Gamma", "content": "Stipend 20000", "published_date": (t0 + timedelta(hours=12)).isoformat()})
@@ -477,10 +477,10 @@ def test_cp02_scheduler_discovery_to_matches(db_session: Session, monkeypatch):
     assert [v["vacancy"].title for v in r0["vacancies"]] == ["Intern B", "Intern A"]
     assert len(state["fetches"]) == 2
     for v in r0["vacancies"]:
-        j = Job(canonical_hash=v["vacancy"].external_posting_id, company_name=v["vacancy"].employer_name, title=v["vacancy"].title, employment_type="internship", location_text="Mumbai", remote_scope="mumbai_hybrid", description_text="Py", verification_status="verified_open", last_verified_at=t0, posted_at=datetime.fromisoformat(v["posted_at"]))
+        j = Job(canonical_hash=v["vacancy"].application_url, company_name=v["vacancy"].employer_name, title=v["vacancy"].title, employment_type="internship", location_text="Mumbai", remote_scope="mumbai_hybrid", description_text="Py", verification_status="verified_open", last_verified_at=t0, posted_at=datetime.fromisoformat(v["posted_at"]))
         db_session.add(j); db_session.flush()
         from app.models.discovery import JobOccurrence
-        db_session.add(JobOccurrence(job_id=j.id, source_id=1, external_job_id=v["vacancy"].external_posting_id, apply_url=v["vacancy"].application_url))
+        db_session.add(JobOccurrence(job_id=j.id, source_id=1, external_job_id=v["vacancy"].application_url, apply_url=v["vacancy"].application_url))
     db_session.commit()
 
     # T+12h
@@ -491,9 +491,9 @@ def test_cp02_scheduler_discovery_to_matches(db_session: Session, monkeypatch):
     assert [v["vacancy"].title for v in r1["vacancies"]] == ["Intern C", "Intern B", "Intern A"]
     assert len(state["fetches"]) == 1
     vc = r1["vacancies"][0]
-    jc = Job(canonical_hash=vc["vacancy"].external_posting_id, company_name=vc["vacancy"].employer_name, title=vc["vacancy"].title, employment_type="internship", location_text="Mumbai", remote_scope="mumbai_hybrid", description_text="Py", verification_status="verified_open", last_verified_at=clock["now"], posted_at=datetime.fromisoformat(vc["posted_at"]))
+    jc = Job(canonical_hash=vc["vacancy"].application_url, company_name=vc["vacancy"].employer_name, title=vc["vacancy"].title, employment_type="internship", location_text="Mumbai", remote_scope="mumbai_hybrid", description_text="Py", verification_status="verified_open", last_verified_at=clock["now"], posted_at=datetime.fromisoformat(vc["posted_at"]))
     db_session.add(jc); db_session.flush()
-    db_session.add(JobOccurrence(job_id=jc.id, source_id=1, external_job_id=vc["vacancy"].external_posting_id, apply_url=vc["vacancy"].application_url))
+    db_session.add(JobOccurrence(job_id=jc.id, source_id=1, external_job_id=vc["vacancy"].application_url, apply_url=vc["vacancy"].application_url))
     db_session.commit()
 
     # T+25h
