@@ -358,10 +358,20 @@ def search_platform_vacancies(
                             or (dl is not None and dl < datetime.now(UTC))
                         ):
                             continue
-                        if existing_job.verification_status == "verified_open":
+                        lv = getattr(existing_job, "last_verified_at", None)
+                        if lv is not None and lv.tzinfo is None:
+                            lv = lv.replace(tzinfo=UTC)
+                        within_window = lv is not None and (datetime.now(UTC) - lv).total_seconds() < 86400
+                        if existing_job.verification_status == "verified_open" and within_window:
                             ver_status = "verified_open"
                         else:
                             ver_status = verify_posting_url_strict(url)
+                            existing_job.last_verified_at = datetime.now(UTC)
+                            if ver_status == "expired_closed":
+                                existing_job.verification_status = "expired_closed"
+                                existing_job.is_closed = True
+                                db.flush()
+                                continue
                     else:
                         ver_status = verify_posting_url_strict(url)
                     if ver_status == "expired_closed":
