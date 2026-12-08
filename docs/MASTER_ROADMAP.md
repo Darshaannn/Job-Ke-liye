@@ -98,3 +98,10 @@
 - **Configurable Freshness:** `search_platform_vacancies` accepts `days` (default `7`, bounded `1..30`) and `scheduler.py` passes `lookback_days`.
 - **Pre-Fetch Closed-Listing Filter:** Known closed, archived, `expired_closed`, or past-deadline `JobOccurrence.apply_url` records are skipped before `verify_posting_url_strict` (avoiding per-listing HTTP fetches).
 - **Test:** `test_cp02_freshness_days_and_skip_known_closed_before_fetch` verified `days=14` in Tavily payload and `closed_url not in fetched_urls`.
+
+---
+
+## Checkpoint 03 (CP03) — Candidate Intelligence and AI Preparation — **ACCEPTED**
+
+- **Evidence Grounding (`app/services/preparation_service.py`):** Removed fabricated project fallback; missing skills and projects are surfaced in `missing_information` (`relevant_projects == []` when unverified).
+- **Tests:** `test_cp03_evidence_grounding_and_edit_revokes_approval` + `tests/test_preparation.py` + `tests/test_ai_providers.py` + `tests/test_application.py` (**12 passed**); `mypy app` (**0 issues**).

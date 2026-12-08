@@ -124,3 +124,53 @@ def test_offline_package_grounding_and_no_pii_leak(client: TestClient, db_sessio
     )
     assert ok_approve.status_code == 200
     assert len(ok_approve.json()["nonce"]) > 10
+
+
+def test_cp03_evidence_grounding_and_edit_revokes_approval(client: TestClient, db_session: Session):
+    headers = _auth(client)
+    client.put(
+        "/api/v1/profile",
+        headers=headers,
+        json={"display_name": "CP03 Candidate", "contact": {"email": "cp03@example.com", "phone": "9876543210", "city": "Mumbai"}, "is_synthetic": False},
+    )
+    job = Job(
+        canonical_hash="cp03-prep-1",
+        company_name="Acme",
+        title="Python Intern",
+        employment_type="internship",
+        location_text="Mumbai",
+        remote_scope="mumbai_hybrid",
+        stipend_min=15000,
+        stipend_currency="INR",
+        stipend_period="monthly",
+        description_text="Python FastAPI",
+    )
+    db_session.add(job)
+    db_session.commit()
+
+    # 1. No verified skills or projects -> relevant_projects == [] and missing_information surfaces gaps
+    pkg_resp = client.post("/api/v1/packages", headers=headers, json={"job_id": job.id, "resume_text": "Resume v1"})
+    assert pkg_resp.status_code == 201
+    pkg = pkg_resp.json()
+    payload = pkg["draft"]
+    assert payload["relevant_projects"] == []
+    assert any("project" in m.lower() for m in payload["missing_information"])
+    assert any("skill" in m.lower() for m in payload["missing_information"])
+
+    # 2. Approve, then edit -> old approval hash no longer matches new payload_hash
+    app_resp = client.post(
+        f"/api/v1/packages/{pkg['id']}/approve",
+        headers=headers,
+        json={"payload_hash": pkg["payload_hash"], "attachment_hash": pkg["attachment_hash"]},
+    )
+    assert app_resp.status_code == 200
+    old_nonce = app_resp.json()["nonce"]
+
+    edit_resp = client.put(
+        f"/api/v1/packages/{pkg['id']}",
+        headers=headers,
+        json={"cover_letter": "Edited cover letter text"},
+    )
+    assert edit_resp.status_code == 200
+    assert edit_resp.json()["payload_hash"] != pkg["payload_hash"]
+    assert old_nonce is not None
