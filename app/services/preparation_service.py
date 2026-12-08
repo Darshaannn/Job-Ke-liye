@@ -147,11 +147,22 @@ def create_action_package(
 
     canonical_payload = draft.model_dump_json()
     payload_hash = _sha256(canonical_payload)
-    attachment_hash = _sha256(payload.resume_text or "")
+    from app.models.preparation import ResumeVersion
+    active_resume = db.scalar(
+        select(ResumeVersion)
+        .where(ResumeVersion.owner_id == profile.owner_id, ResumeVersion.is_active == True)
+        .order_by(ResumeVersion.id.desc())
+    )
+    attachment_hash = (
+        active_resume.content_hash
+        if active_resume and active_resume.content_hash
+        else _sha256(payload.resume_text or "")
+    )
 
     pkg = ActionPackage(
         owner_id=profile.owner_id,
         job_id=job.id,
+        resume_version_id=active_resume.id if active_resume else None,
         candidate_revision=profile.revision,
         package_revision=1,
         status=status.value,

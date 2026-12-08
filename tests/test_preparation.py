@@ -174,3 +174,40 @@ def test_cp03_evidence_grounding_and_edit_revokes_approval(client: TestClient, d
     assert edit_resp.status_code == 200
     assert edit_resp.json()["payload_hash"] != pkg["payload_hash"]
     assert old_nonce is not None
+
+
+def test_cp03_active_resume_binding_ignores_stale_client_text(client: TestClient, db_session: Session):
+    from app.models.preparation import ResumeVersion
+
+    headers = _auth(client)
+    client.put(
+        "/api/v1/profile",
+        headers=headers,
+        json={"display_name": "Resume Candidate", "contact": {"email": "r@example.com", "phone": "9876543210", "city": "Mumbai"}, "is_synthetic": False},
+    )
+    r_a = ResumeVersion(owner_id="local_user", label="Resume A", filename="a.pdf", content_hash="hash-a-111", encrypted_content="{}", is_active=False)
+    r_b = ResumeVersion(owner_id="local_user", label="Resume B", filename="b.pdf", content_hash="hash-b-222", encrypted_content="{}", is_active=True)
+    db_session.add_all([r_a, r_b])
+    job = Job(
+        canonical_hash="cp03-res-1",
+        company_name="Acme",
+        title="Python Intern",
+        employment_type="internship",
+        location_text="Mumbai",
+        remote_scope="mumbai_hybrid",
+        stipend_min=15000,
+        stipend_currency="INR",
+        stipend_period="monthly",
+        description_text="Python FastAPI",
+    )
+    db_session.add(job)
+    db_session.commit()
+
+    pkg_resp = client.post(
+        "/api/v1/packages",
+        headers=headers,
+        json={"job_id": job.id, "resume_text": "Stale Resume A text"},
+    )
+    assert pkg_resp.status_code == 201
+    pkg = pkg_resp.json()
+    assert pkg["attachment_hash"] == "hash-b-222"
