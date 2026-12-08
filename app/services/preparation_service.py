@@ -76,6 +76,11 @@ def build_offline_draft(
     unknowns: list[str] = []
     if job.stipend_min is None:
         unknowns.append("Confirm stipend/compensation expectations")
+    missing_info = list(unknowns)
+    if not skills:
+        missing_info.append("No verified technical skill facts found; add skills before applying.")
+    if not projects:
+        missing_info.append("No verified project facts found; add a project before applying.")
 
     return DraftResult(
         job_analysis=f"Offline deterministic analysis for {job.title} at {job.company_name} ({job.location_text}).",
@@ -83,7 +88,7 @@ def build_offline_draft(
         required_skills=["Software Engineering", "Problem Solving"],
         preferred_skills=skills[:3],
         skill_gaps=[],
-        relevant_projects=projects[:3] if projects else ["Verified Technical Portfolio Projects"],
+        relevant_projects=projects[:3],
         cover_letter=cover_letter,
         application_answers={
             f"Why are you interested in {job.company_name}?": f"Interested in applying {skills_text} to {job.title} at {job.company_name}.",
@@ -91,7 +96,7 @@ def build_offline_draft(
         },
         resume_suggestions=["Highlight verified projects matching the role description."],
         interview_preparation=[f"Review core fundamentals for {job.title}", "Prepare walkthrough of highlighted projects"],
-        missing_information=unknowns,
+        missing_information=missing_info,
         cited_fact_ids=cited_ids,
         unknown_questions=unknowns,
         warnings=["Prepared offline using deterministic template; human review required."],
