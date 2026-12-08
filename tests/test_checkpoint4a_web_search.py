@@ -362,8 +362,8 @@ def test_cp02_clock_controlled_verification_window(db_session: Session, monkeypa
         status_code = 200
         def json(self):
             res = [
-                {"url": url_a + ("?utm_source=feed" if state["phase"] >= 1 else ""), "title": "Intern A - Alpha", "content": "Stipend 10000", "published_date": (t0 - timedelta(days=2)).isoformat()},
-                {"url": url_b + ("?utm_source=feed" if state["phase"] >= 1 else ""), "title": "Intern B - Beta", "content": "Stipend 15000", "published_date": (t0 - timedelta(days=1)).isoformat()},
+                {"url": url_a + ("&utm_source=feed" if state["phase"] >= 1 else ""), "title": "Intern A - Alpha", "content": "Stipend 10000", "published_date": (t0 - timedelta(days=2)).isoformat()},
+                {"url": url_b + ("&utm_source=feed" if state["phase"] >= 1 else ""), "title": "Intern B - Beta", "content": "Stipend 15000", "published_date": (t0 - timedelta(days=1)).isoformat()},
             ]
             if state["phase"] >= 1:
                 res.append({"url": url_c, "title": "Intern C - Gamma", "content": "Stipend 20000", "published_date": (t0 + timedelta(hours=12)).isoformat()})
@@ -449,8 +449,8 @@ def test_cp02_scheduler_discovery_to_matches(db_session: Session, monkeypatch):
         status_code = 200
         def json(self):
             res = [
-                {"url": url_a + ("?utm_source=feed" if state["phase"] >= 1 else ""), "title": "Intern A - Alpha", "content": "Stipend 10000", "published_date": (t0 - timedelta(days=2)).isoformat()},
-                {"url": url_b + ("?utm_source=feed" if state["phase"] >= 1 else ""), "title": "Intern B - Beta", "content": "Stipend 15000", "published_date": (t0 - timedelta(days=1)).isoformat()},
+                {"url": url_a + ("&utm_source=feed" if state["phase"] >= 1 else ""), "title": "Intern A - Alpha", "content": "Stipend 10000", "published_date": (t0 - timedelta(days=2)).isoformat()},
+                {"url": url_b + ("&utm_source=feed" if state["phase"] >= 1 else ""), "title": "Intern B - Beta", "content": "Stipend 15000", "published_date": (t0 - timedelta(days=1)).isoformat()},
             ]
             if state["phase"] >= 1:
                 res.append({"url": url_c, "title": "Intern C - Gamma", "content": "Stipend 20000", "published_date": (t0 + timedelta(hours=12)).isoformat()})
