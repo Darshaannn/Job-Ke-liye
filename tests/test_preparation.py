@@ -276,3 +276,164 @@ def test_cp03_edit_revokes_handoff_nonce_and_reapprove_succeeds(client: TestClie
     assert ok.status_code == 200
     assert ok.json()["status"] == "handed_off"
     assert ok.json()["proof_kind"] == "manual_handoff"
+
+
+def test_cp03_groq_route_consent_scrubbing_and_failure(client: TestClient, db_session: Session, monkeypatch):
+    from app.models.foundation import SystemSetting
+    from app.services import preparation_service
+    from app.core import config as core_config
+
+    headers = _auth(client)
+    canary_email = "canary.groq.99@example.invalid"
+    client.put(
+        "/api/v1/profile",
+        headers=headers,
+        json={"display_name": "Groq Candidate", "contact": {"email": canary_email, "phone": "9876543210", "city": "Mumbai"}, "is_synthetic": False},
+    )
+    job = Job(
+        canonical_hash="cp03-groq-1",
+        company_name="GroqCo",
+        title="AI Intern",
+        employment_type="internship",
+        location_text="Mumbai",
+        remote_scope="mumbai_hybrid",
+        stipend_min=15000,
+        stipend_currency="INR",
+        stipend_period="monthly",
+        description_text="Build LLM pipelines.",
+    )
+    db_session.add(job)
+    db_session.commit()
+
+    calls = []
+
+    class _MockResp:
+        def __init__(self, status_code: int, payload: dict):
+            self.status_code = status_code
+            self._payload = payload
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise RuntimeError("Groq HTTP error")
+        def json(self):
+            return self._payload
+
+    mode = {"fail": False}
+
+    class _MockClient:
+        def __init__(self, *a, **kw): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+        def post(self, url, json=None, **kw):
+            calls.append(json)
+            if mode["fail"]:
+                return _MockResp(500, {})
+            return _MockResp(200, {
+                "choices": [{
+                    "message": {
+                        "content": '{"job_analysis":"AI role","candidate_suitability":"Good","required_skills":["Python"],"preferred_skills":[],"skill_gaps":[],"relevant_projects":[],"cover_letter":"Dear GroqCo, applying for AI Intern.","application_answers":{},"resume_suggestions":[],"interview_preparation":[],"cited_fact_ids":[]}'
+                    }
+                }]
+            })
+
+    monkeypatch.setattr("httpx.Client", _MockClient)
+    monkeypatch.setattr(core_config.get_settings(), "groq_api_key", "test-groq-key")
+
+    # 1. Consent off -> 0 Groq calls
+    r_off = client.post("/api/v1/packages", headers=headers, json={"job_id": job.id, "cloud_consent": True})
+    assert r_off.status_code == 201
+    assert len(calls) == 0
+    assert r_off.json()["draft"]["model_id"] == "deterministic_template_v3"
+
+    # 2. Consent on -> 1 sanitized call
+    db_session.add(SystemSetting(key="cloud_ai_consent", value_bool=True))
+    db_session.commit()
+    r_on = client.post("/api/v1/packages", headers=headers, json={"job_id": job.id, "cloud_consent": True})
+    assert r_on.status_code == 201
+    assert len(calls) == 1
+    assert canary_email not in str(calls[0])
+    assert r_on.json()["draft"]["model_id"] == "groq:openai/gpt-oss-120b"
+
+    # 3. Provider failure -> offline fallback
+    mode["fail"] = True
+    r_fail = client.post("/api/v1/packages", headers=headers, json={"job_id": job.id, "cloud_consent": True})
+    assert r_fail.status_code == 201
+    assert r_fail.json()["draft"]["model_id"] == "template_fallback_exception"
+
+
+def test_cp03_resume_switch_blocks_approval_and_handoff(client: TestClient, db_session: Session):
+    from app.models.application import ApplicationAttempt
+    from app.models.discovery import JobOccurrence
+    from app.models.preparation import Approval, ResumeVersion
+
+    headers = _auth(client)
+    client.put(
+        "/api/v1/profile",
+        headers=headers,
+        json={"display_name": "Switch Candidate", "contact": {"email": "sw@example.com", "phone": "9876543210", "city": "Mumbai"}, "is_synthetic": False},
+    )
+    r_a = ResumeVersion(owner_id="local_user", label="Resume A", filename="a.pdf", content_hash="hash-a", encrypted_content="{}", is_active=False)
+    r_b = ResumeVersion(owner_id="local_user", label="Resume B", filename="b.pdf", content_hash="hash-b", encrypted_content="{}", is_active=True)
+    db_session.add_all([r_a, r_b])
+    job = Job(
+        canonical_hash="cp03-sw-1",
+        company_name="Acme",
+        title="Backend Intern",
+        employment_type="internship",
+        location_text="Mumbai",
+        remote_scope="mumbai_hybrid",
+        stipend_min=15000,
+        stipend_currency="INR",
+        stipend_period="monthly",
+        description_text="Python",
+    )
+    db_session.add(job)
+    db_session.flush()
+    db_session.add(JobOccurrence(job_id=job.id, source_id=1, external_job_id="sw-1", apply_url="https://internshala.com/internship/detail/1"))
+    db_session.commit()
+
+    pkg = client.post("/api/v1/packages", headers=headers, json={"job_id": job.id}).json()
+
+    # Switch B -> A before approval -> 403
+    r_b.is_active = False
+    r_a.is_active = True
+    db_session.commit()
+    bad_app = client.post(
+        f"/api/v1/packages/{pkg['id']}/approve",
+        headers=headers,
+        json={"payload_hash": pkg["payload_hash"], "attachment_hash": pkg["attachment_hash"]},
+    )
+    assert bad_app.status_code in {403, 409}
+
+    # Switch back to B, approve, then switch to A before handoff -> 403, approval preserved
+    r_a.is_active = False
+    r_b.is_active = True
+    db_session.commit()
+    app_ok = client.post(
+        f"/api/v1/packages/{pkg['id']}/approve",
+        headers=headers,
+        json={"payload_hash": pkg["payload_hash"], "attachment_hash": pkg["attachment_hash"]},
+    ).json()
+
+    r_b.is_active = False
+    r_a.is_active = True
+    db_session.commit()
+    bad_exec = client.post(
+        "/api/v1/applications/execute",
+        headers=headers,
+        json={"package_id": pkg["id"], "approval_nonce": app_ok["nonce"], "idempotency_key": "idem-sw-bad"},
+    )
+    assert bad_exec.status_code == 403
+    assert db_session.query(ApplicationAttempt).count() == 0
+    assert db_session.query(Approval).filter(Approval.nonce == app_ok["nonce"]).one().revoked is False
+
+    # Switch back to B -> handoff succeeds
+    r_a.is_active = False
+    r_b.is_active = True
+    db_session.commit()
+    ok_exec = client.post(
+        "/api/v1/applications/execute",
+        headers=headers,
+        json={"package_id": pkg["id"], "approval_nonce": app_ok["nonce"], "idempotency_key": "idem-sw-ok", "manual_confirmed": False},
+    )
+    assert ok_exec.status_code == 200
+    assert ok_exec.json()["status"] == "handed_off"
