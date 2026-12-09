@@ -242,6 +242,14 @@ def approve_package(
     profile = profile_service.get_or_seed_profile(db, enc)
     if pkg.candidate_revision != profile.revision:
         raise PermissionError("Candidate profile changed since package creation; re-prepare required.")
+    from app.models.preparation import ResumeVersion
+    active_resume = db.scalar(
+        select(ResumeVersion)
+        .where(ResumeVersion.owner_id == profile.owner_id, ResumeVersion.is_active == True)
+        .order_by(ResumeVersion.id.desc())
+    )
+    if getattr(pkg, "resume_version_id", None) != (active_resume.id if active_resume else None):
+        raise PermissionError("Active résumé has changed since package creation; re-prepare required.")
     if req.payload_hash != pkg.payload_hash or req.attachment_hash != pkg.attachment_hash:
         raise PermissionError("Package hash mismatch; approval invalidated.")
 
