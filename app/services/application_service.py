@@ -134,7 +134,7 @@ def execute_application(db: Session, req: ApplicationExecuteRequest) -> Applicat
         .where(ResumeVersion.owner_id == profile.owner_id, ResumeVersion.is_active == True)
         .order_by(ResumeVersion.id.desc())
     )
-    if active_resume and getattr(pkg, "resume_version_id", None) != active_resume.id:
+    if getattr(pkg, "resume_version_id", None) != (active_resume.id if active_resume else None):
         raise PermissionError("Package is stale: active résumé has changed. Re-prepare package.")
 
     prior_confirmed = db.scalar(
