@@ -55,11 +55,16 @@ def build_offline_draft(
         elif "github" in k or "portfolio" in k or "linkedin" in k or "url" in k:
             portfolio.append(v)
 
-    skills_text = ", ".join(skills[:5]) if skills else "software development and problem solving"
+    skills_text = ", ".join(skills[:5]) if skills else ""
+    skills_para = (
+        f"I bring practical experience in {skills_text}."
+        if skills_text
+        else "I am currently updating my verified technical skills for this role."
+    )
     project_para = (
-        f"In particular, my hands-on work on {projects[0]} demonstrates my ability to build and ship practical solutions."
+        f"\n\nIn particular, my work on {projects[0]} demonstrates my ability to build and ship solutions."
         if projects
-        else "I have applied these technical skills across practical engineering projects."
+        else ""
     )
     edu_clause = f"With a background in {education[0]}, " if education else ""
     exp_clause = f" Additionally, my experience with {experience[0]} has prepared me to contribute quickly in a team environment." if experience else ""
@@ -68,9 +73,9 @@ def build_offline_draft(
     cover_letter = (
         f"Dear Hiring Team at {job.company_name},\n\n"
         f"I am writing to apply for the {job.title} internship at {job.company_name}. "
-        f"{edu_clause}I bring practical experience in {skills_text}.\n\n"
+        f"{edu_clause}{skills_para}"
         f"{project_para}{exp_clause}{portfolio_line}\n\n"
-        f"I would welcome the opportunity to discuss how my skills and projects can contribute to {job.company_name}.\n\n"
+        f"I would welcome the opportunity to discuss how I can contribute to {job.company_name}.\n\n"
         "Best regards,\nApplicant"
     )
     unknowns: list[str] = []
@@ -91,8 +96,16 @@ def build_offline_draft(
         relevant_projects=projects[:3],
         cover_letter=cover_letter,
         application_answers={
-            f"Why are you interested in {job.company_name}?": f"Interested in applying {skills_text} to {job.title} at {job.company_name}.",
-            "What relevant experience do you bring?": f"Hands-on work with {skills_text}.",
+            f"Why are you interested in {job.company_name}?": (
+                f"Interested in applying {skills_text} to {job.title} at {job.company_name}."
+                if skills_text
+                else f"Interested in the {job.title} role at {job.company_name}; verified skills pending review."
+            ),
+            "What relevant experience do you bring?": (
+                f"Verified background in {skills_text}."
+                if skills_text
+                else "Verified experience details pending candidate review."
+            ),
         },
         resume_suggestions=["Highlight verified projects matching the role description."],
         interview_preparation=[f"Review core fundamentals for {job.title}", "Prepare walkthrough of highlighted projects"],
