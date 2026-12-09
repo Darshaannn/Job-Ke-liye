@@ -211,3 +211,68 @@ def test_cp03_active_resume_binding_ignores_stale_client_text(client: TestClient
     assert pkg_resp.status_code == 201
     pkg = pkg_resp.json()
     assert pkg["attachment_hash"] == "hash-b-222"
+
+
+def test_cp03_edit_revokes_handoff_nonce_and_reapprove_succeeds(client: TestClient, db_session: Session):
+    from app.models.discovery import JobOccurrence
+    from app.models.application import ApplicationAttempt
+
+    headers = _auth(client)
+    client.put(
+        "/api/v1/profile",
+        headers=headers,
+        json={"display_name": "Handoff Candidate", "contact": {"email": "h@example.com", "phone": "9876543210", "city": "Mumbai"}, "is_synthetic": False},
+    )
+    job = Job(
+        canonical_hash="cp03-handoff-1",
+        company_name="Acme",
+        title="Python Intern",
+        employment_type="internship",
+        location_text="Mumbai",
+        remote_scope="mumbai_hybrid",
+        stipend_min=15000,
+        stipend_currency="INR",
+        stipend_period="monthly",
+        description_text="Python FastAPI",
+    )
+    db_session.add(job)
+    db_session.flush()
+    db_session.add(JobOccurrence(job_id=job.id, source_id=1, external_job_id="cp03-h1", apply_url="https://internshala.com/internship/detail/1"))
+    db_session.commit()
+
+    pkg = client.post("/api/v1/packages", headers=headers, json={"job_id": job.id, "resume_text": "Resume v1"}).json()
+    app1 = client.post(
+        f"/api/v1/packages/{pkg['id']}/approve",
+        headers=headers,
+        json={"payload_hash": pkg["payload_hash"], "attachment_hash": pkg["attachment_hash"]},
+    ).json()
+
+    edited = client.put(
+        f"/api/v1/packages/{pkg['id']}",
+        headers=headers,
+        json={"cover_letter": "Updated cover letter"},
+    ).json()
+
+    # Original nonce rejected after edit
+    bad = client.post(
+        "/api/v1/applications/execute",
+        headers=headers,
+        json={"package_id": pkg["id"], "approval_nonce": app1["nonce"], "idempotency_key": "idem-cp03-bad"},
+    )
+    assert bad.status_code == 403
+    assert db_session.query(ApplicationAttempt).count() == 0
+
+    # Reapprove edited package -> manual handoff succeeds
+    app2 = client.post(
+        f"/api/v1/packages/{pkg['id']}/approve",
+        headers=headers,
+        json={"payload_hash": edited["payload_hash"], "attachment_hash": edited["attachment_hash"]},
+    ).json()
+    ok = client.post(
+        "/api/v1/applications/execute",
+        headers=headers,
+        json={"package_id": pkg["id"], "approval_nonce": app2["nonce"], "idempotency_key": "idem-cp03-ok", "manual_confirmed": False},
+    )
+    assert ok.status_code == 200
+    assert ok.json()["status"] == "handed_off"
+    assert ok.json()["proof_kind"] == "manual_handoff"
