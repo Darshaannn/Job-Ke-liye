@@ -128,6 +128,14 @@ def execute_application(db: Session, req: ApplicationExecuteRequest) -> Applicat
         raise PermissionError("Application execution blocked: candidate profile is unconfigured or synthetic.")
     if getattr(pkg, "candidate_revision", profile.revision) != profile.revision:
         raise PermissionError("Package is stale: candidate profile revision has changed.")
+    from app.models.preparation import ResumeVersion
+    active_resume = db.scalar(
+        select(ResumeVersion)
+        .where(ResumeVersion.owner_id == profile.owner_id, ResumeVersion.is_active == True)
+        .order_by(ResumeVersion.id.desc())
+    )
+    if active_resume and getattr(pkg, "resume_version_id", None) != active_resume.id:
+        raise PermissionError("Package is stale: active résumé has changed. Re-prepare package.")
 
     prior_confirmed = db.scalar(
         select(ApplicationAttempt)
