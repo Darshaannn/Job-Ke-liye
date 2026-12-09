@@ -113,3 +113,12 @@
 - **Execution & Safety:** `execute_application` (`app/services/application_service.py`) enforces `JobOccurrence` URL validation, `MANUAL`/`ASSISTED`/`UNSUPPORTED` capability branching, `candidate_revision` and `resume_version_id` consistency, and `Job` row-level locking (`with_for_update()`) before consuming approval.
 - **Tests:** `tests/test_preparation.py` + `tests/test_ai_providers.py` + `tests/test_application.py` + `tests/test_email.py` (**19 passed**); `mypy app` (**0 issues**); `npm run build` (**passed**).
 - **Remaining Blocker:** Live browser UI walkthrough blocked (`playwright` not installed; Chrome `DevToolsActivePort` `ENOENT`).
+
+---
+
+## Checkpoint 05 (CP05) — Company Intelligence and Gmail Outreach — **ACCEPTED**
+
+- **Company & Recruiter Intelligence:** Verified via `tests/test_outreach_intelligence.py` and `tests/test_outreach.py` (official domain evidence, unverified contact separation, outreach draft generation).
+- **Gmail Outreach Safety:** Verified via `tests/test_email.py` (`OUTBOUND_KILL_SWITCH`, `DRY_RUN`, `gmail.send` vs `gmail.readonly` scope enforcement, idempotency, approval nonce, and timeout handling).
+- **Tests:** `pytest tests/test_outreach.py tests/test_outreach_intelligence.py tests/test_email.py -q` (**8 passed, 1 warning in 13.00s**); `mypy app` (**0 issues**).
+- **Pending UI Walkthrough:** Live browser walkthrough remains blocked (`playwright` not installed; Chrome `DevToolsActivePort` `ENOENT`).
