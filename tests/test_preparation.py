@@ -437,3 +437,66 @@ def test_cp03_resume_switch_blocks_approval_and_handoff(client: TestClient, db_s
     )
     assert ok_exec.status_code == 200
     assert ok_exec.json()["status"] == "handed_off"
+
+
+def test_cp04_remove_active_resume_blocks_approval_and_handoff(client: TestClient, db_session: Session):
+    from app.models.application import ApplicationAttempt
+    from app.models.discovery import JobOccurrence
+    from app.models.preparation import Approval, ResumeVersion
+
+    headers = _auth(client)
+    client.put(
+        "/api/v1/profile",
+        headers=headers,
+        json={"display_name": "CP04 Candidate", "contact": {"email": "cp04@example.com", "phone": "9876543210", "city": "Mumbai"}, "is_synthetic": False},
+    )
+    r_b = ResumeVersion(owner_id="local_user", label="Resume B", filename="b.pdf", content_hash="hash-b-rm", encrypted_content="{}", is_active=True)
+    db_session.add(r_b)
+    job = Job(
+        canonical_hash="cp04-rm-1",
+        company_name="Acme",
+        title="Backend Intern",
+        employment_type="internship",
+        location_text="Mumbai",
+        remote_scope="mumbai_hybrid",
+        stipend_min=15000,
+        stipend_currency="INR",
+        stipend_period="monthly",
+        description_text="Python",
+    )
+    db_session.add(job)
+    db_session.flush()
+    db_session.add(JobOccurrence(job_id=job.id, source_id=1, external_job_id="cp04-rm-1", apply_url="https://internshala.com/internship/detail/1"))
+    db_session.commit()
+
+    pkg = client.post("/api/v1/packages", headers=headers, json={"job_id": job.id}).json()
+
+    # Remove active resume before approval -> 409
+    r_b.is_active = False
+    db_session.commit()
+    bad_app = client.post(
+        f"/api/v1/packages/{pkg['id']}/approve",
+        headers=headers,
+        json={"payload_hash": pkg["payload_hash"], "attachment_hash": pkg["attachment_hash"]},
+    )
+    assert bad_app.status_code == 409
+
+    # Restore active resume, approve, then remove active resume before handoff -> 403, 0 attempts, approval unconsumed
+    r_b.is_active = True
+    db_session.commit()
+    app_ok = client.post(
+        f"/api/v1/packages/{pkg['id']}/approve",
+        headers=headers,
+        json={"payload_hash": pkg["payload_hash"], "attachment_hash": pkg["attachment_hash"]},
+    ).json()
+
+    r_b.is_active = False
+    db_session.commit()
+    bad_exec = client.post(
+        "/api/v1/applications/execute",
+        headers=headers,
+        json={"package_id": pkg["id"], "approval_nonce": app_ok["nonce"], "idempotency_key": "idem-cp04-rm"},
+    )
+    assert bad_exec.status_code == 403
+    assert db_session.query(ApplicationAttempt).count() == 0
+    assert db_session.query(Approval).filter(Approval.nonce == app_ok["nonce"]).one().revoked is False

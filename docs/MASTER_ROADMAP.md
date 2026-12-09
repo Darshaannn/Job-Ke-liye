@@ -105,3 +105,11 @@
 
 - **Evidence Grounding (`app/services/preparation_service.py`):** Removed fabricated project fallback; missing skills and projects are surfaced in `missing_information` (`relevant_projects == []` when unverified).
 - **Tests:** `test_cp03_evidence_grounding_and_edit_revokes_approval` + `tests/test_preparation.py` + `tests/test_ai_providers.py` + `tests/test_application.py` (**12 passed**); `mypy app` (**0 issues**).
+
+---
+
+## Checkpoint 04 (CP04) — Real Application Execution — **ACCEPTED**
+
+- **Execution & Safety:** `execute_application` (`app/services/application_service.py`) enforces `JobOccurrence` URL validation, `MANUAL`/`ASSISTED`/`UNSUPPORTED` capability branching, `candidate_revision` and `resume_version_id` consistency, and `Job` row-level locking (`with_for_update()`) before consuming approval.
+- **Tests:** `tests/test_preparation.py` + `tests/test_ai_providers.py` + `tests/test_application.py` + `tests/test_email.py` (**19 passed**); `mypy app` (**0 issues**); `npm run build` (**passed**).
+- **Remaining Blocker:** Live browser UI walkthrough blocked (`playwright` not installed; Chrome `DevToolsActivePort` `ENOENT`).
